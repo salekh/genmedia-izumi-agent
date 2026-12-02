@@ -51,11 +51,25 @@ logger.setLevel(logging.INFO)
 GEMINI_TEXT_MODEL: Final = "gemini-2.5-flash"
 
 
-GEMINI_IMAGE_MODEL: Final = "gemini-3.1-flash-image"
+GEMINI_IMAGE_MODEL: Final = "gemini-nano-banana-2.1"
 GEMINI_IMAGE_ASPECT_RATIOS = Literal[
     "1:1", "2:3", "3:2", "3:4", "4:3", "9:16", "16:9", "21:9"
 ]
 GEMINI_IMAGE_ASPECT_RATIO: Final = "16:9"
+GEMINI_IMAGE_SIZES = Literal["1K", "2K", "4K"]
+GEMINI_IMAGE_SIZE: Final = "2K"
+
+
+def _requires_global_endpoint(model: str | None) -> bool:
+    """Returns True for Vertex AI models served only on the ``global`` endpoint."""
+    if not model:
+        return False
+    lowered = model.lower()
+    return (
+        "preview" in lowered
+        or "nano-banana" in lowered
+        or lowered.startswith(("gemini-3", "gemini-4"))
+    )
 
 
 LYRIA_MODEL: Final = "lyria-3-clip-preview"
@@ -119,7 +133,7 @@ VEO_ASPECT_RATIO: Final = "16:9"
 # Gemini Omni Flash generates video through the interactions API rather than
 # Veo's predict-and-poll, so it gets its own path. Its draw is duration: any
 # whole number of seconds from 3 to 10, where Veo offers only 4, 6 and 8.
-OMNI_VIDEO_MODEL: Final = "gemini-omni-flash-preview"
+OMNI_VIDEO_MODEL: Final = "gemini-omni-1.2-flash"
 OMNI_PREFIX: Final = "gemini-omni"
 OMNI_MIN_DURATION: Final = 3
 OMNI_MAX_DURATION: Final = 10
@@ -151,7 +165,7 @@ class MediaGenerationService:
     ) -> genai.Client:
         project = self._config.google_cloud_project
         if not region:
-            if model and "preview" in model:
+            if _requires_global_endpoint(model):
                 region = "global"
             else:
                 region = self._config.google_cloud_location
@@ -603,13 +617,17 @@ class MediaGenerationService:
         model: str,
         contents: list,
         aspect_ratio: str,
+        image_size: str | None = GEMINI_IMAGE_SIZE,
     ) -> types.GenerateContentResponse:
+        image_config_kwargs: dict[str, Any] = {"aspect_ratio": aspect_ratio}
+        if image_size:
+            image_config_kwargs["image_size"] = image_size
         return client.models.generate_content(
             model=model,
             contents=contents,
             config=types.GenerateContentConfig(
                 response_modalities=["IMAGE"],
-                image_config=types.ImageConfig(aspect_ratio=aspect_ratio),
+                image_config=types.ImageConfig(**image_config_kwargs),
                 candidate_count=1,
             ),
         )
@@ -821,16 +839,19 @@ class MediaGenerationService:
         prompt: str,
         reference_image_filenames: list[str] = [],
         aspect_ratio: GEMINI_IMAGE_ASPECT_RATIOS = GEMINI_IMAGE_ASPECT_RATIO,
+        image_size: GEMINI_IMAGE_SIZES | None = None,
         purpose: str | None = None,
         model: str | None = None,
     ) -> asset_types.Asset:
         """Generates an image using Gemini Image, with an optional set of reference images."""
+        config = self._config.models.get("image_gemini", {}) or {}
         if model is None:
-            config = self._config.models.get("image_gemini", {})
             if purpose and purpose in config:
                 model = config[purpose]
             else:
                 model = config.get("default", GEMINI_IMAGE_MODEL)
+        if image_size is None:
+            image_size = config.get("resolution", GEMINI_IMAGE_SIZE)
 
         logger.info(
             json.dumps(
@@ -838,6 +859,7 @@ class MediaGenerationService:
                     "message": "Starting generate_image_with_gemini",
                     "prompt": prompt,
                     "aspect_ratio": aspect_ratio,
+                    "image_size": image_size,
                     "file_name": file_name,
                     "reference_files": reference_image_filenames,
                     "purpose": purpose,
@@ -858,16 +880,15 @@ class MediaGenerationService:
         ]
         contents.append(types.Part.from_text(text=prompt))
 
-        region = None
-        if "preview" in model:
-            region = "global"
+        region = "global" if _requires_global_endpoint(model) else None
 
-        client = self._get_genai_client(region=region)
+        client = self._get_genai_client(region=region, model=model)
         response = self._generate_gemini_image_content(
             client=client,
             model=model,
             contents=contents,
             aspect_ratio=aspect_ratio,
+            image_size=image_size,
         )
 
         if response.prompt_feedback and response.prompt_feedback.block_reason:
@@ -887,23 +908,32 @@ class MediaGenerationService:
             and response.candidates[0].content
             and response.candidates[0].content.parts
         ):
+            final_inline_data = None
             for part in response.candidates[0].content.parts:
+                # Skip intermediate low-res thinking draft images emitted by
+                # thinking image models (e.g., gemini-nano-banana-2.1), and keep
+                # the final non-thought image part.
+                if getattr(part, "thought", False) is True:
+                    continue
                 if part.inline_data and part.inline_data.data:
-                    image_generate_config = asset_types.ImageGenerateConfig(
-                        model=model,
-                        prompt=prompt,
-                        aspect_ratio=aspect_ratio,
-                        reference_images=reference_images,
-                    )
-                    asset = self._asset_service.save_asset(
-                        user_id=user_id,
-                        mime_type=part.inline_data.mime_type,
-                        file_name=file_name,
-                        blob=part.inline_data.data,
-                        image_generate_config=image_generate_config,
-                    )
-                    logger.info(f"Successfully generated Gemini image: {file_name}")
-                    return asset
+                    final_inline_data = part.inline_data
+            if final_inline_data is not None:
+                image_generate_config = asset_types.ImageGenerateConfig(
+                    model=model,
+                    prompt=prompt,
+                    aspect_ratio=aspect_ratio,
+                    reference_images=reference_images,
+                    resolution=image_size,
+                )
+                asset = self._asset_service.save_asset(
+                    user_id=user_id,
+                    mime_type=final_inline_data.mime_type,
+                    file_name=file_name,
+                    blob=final_inline_data.data,
+                    image_generate_config=image_generate_config,
+                )
+                logger.info(f"Successfully generated Gemini image: {file_name}")
+                return asset
 
         logger.error(f"No image was generated by Gemini Image. Prompt: {prompt}")
         raise ImmediateRetriableAPIError("No image was generated by Gemini Image.")

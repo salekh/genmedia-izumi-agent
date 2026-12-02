@@ -54,11 +54,7 @@ ALL_PHASES = "all"
 
 def _configured_video_model() -> str | None:
     """The video model in force, so duration can be fitted to what it renders."""
-    try:
-        config = mediagent_kit.services.aio.get_config()
-        return (config.models.get("video", {}) or {}).get("default")
-    except Exception:  # pragma: no cover - config is optional at import time
-        return None
+    return common_utils.configured_video_model()
 
 
 def _cast_creator_filename(

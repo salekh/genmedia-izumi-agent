@@ -42,8 +42,11 @@ class MediagentKitConfig:
                 "enrichment": "gemini-3.7-flash",
             },
             "image_imagen": {"default": "imagen-4.0-generate-001"},
-            "image_gemini": {"default": "gemini-3.1-flash-image"},
-            "video": {"default": "gemini-omni-flash-preview"},
+            "image_gemini": {
+                "default": "gemini-nano-banana-2.1",
+                "resolution": "2K",
+            },
+            "video": {"default": "gemini-omni-1.2-flash"},
             "music": {"default": "lyria-3-clip-preview"},
             "tts": {"default": "gemini-3.1-flash-tts-preview"},
         }

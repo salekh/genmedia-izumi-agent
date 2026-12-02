@@ -57,6 +57,46 @@ JSON_CONFIG = types.GenerateContentConfig(response_mime_type="application/json")
 
 ToolResult = dict[str, Any]
 
+DEFAULT_IMAGE_MODEL = "gemini-nano-banana-2.1"
+DEFAULT_IMAGE_RESOLUTION = "2K"
+DEFAULT_VIDEO_MODEL = "gemini-omni-1.2-flash"
+
+
+def configured_video_model() -> str:
+    """Returns the configured video model, defaulting to Gemini Omni 1.2 Flash."""
+    import mediagent_kit.services.aio
+
+    try:
+        config = mediagent_kit.services.aio.get_config()
+        model = (config.models.get("video", {}) or {}).get("default")
+        return str(model) if model else DEFAULT_VIDEO_MODEL
+    except Exception:  # pragma: no cover - config is optional at import time
+        return DEFAULT_VIDEO_MODEL
+
+
+def configured_image_model() -> str:
+    """Returns the configured Gemini image model, defaulting to Nano Banana 2.1."""
+    import mediagent_kit.services.aio
+
+    try:
+        config = mediagent_kit.services.aio.get_config()
+        model = (config.models.get("image_gemini", {}) or {}).get("default")
+        return str(model) if model else DEFAULT_IMAGE_MODEL
+    except Exception:  # pragma: no cover - config is optional at import time
+        return DEFAULT_IMAGE_MODEL
+
+
+def configured_image_resolution() -> str:
+    """Returns the configured Gemini image resolution, defaulting to high-fidelity 2K."""
+    import mediagent_kit.services.aio
+
+    try:
+        config = mediagent_kit.services.aio.get_config()
+        resolution = (config.models.get("image_gemini", {}) or {}).get("resolution")
+        return str(resolution) if resolution else DEFAULT_IMAGE_RESOLUTION
+    except Exception:  # pragma: no cover - config is optional at import time
+        return DEFAULT_IMAGE_RESOLUTION
+
 
 def mark_stage_completed(tool_context: Any, stage: str) -> None:
     """Records that ``stage`` finished, if it is further along than the cursor.

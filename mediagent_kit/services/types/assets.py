@@ -52,6 +52,7 @@ class ImageGenerateConfig:
     prompt: str | None = None
     aspect_ratio: str | None = None
     reference_images: list["Asset"] | None = None
+    resolution: str | None = None
 
 
 @dataclasses.dataclass
@@ -165,6 +166,8 @@ class AssetVersion:
                 "prompt": self.image_generate_config.prompt,
                 "aspect_ratio": self.image_generate_config.aspect_ratio,
             }
+            if self.image_generate_config.resolution is not None:
+                image_config["resolution"] = self.image_generate_config.resolution
             if self.image_generate_config.reference_images:
                 image_config["reference_image_ids"] = [
                     img.id for img in self.image_generate_config.reference_images
@@ -284,6 +287,7 @@ class Asset:
                     prompt=image_config_data.get("prompt"),
                     aspect_ratio=image_config_data.get("aspect_ratio"),
                     reference_images=reference_images,
+                    resolution=image_config_data.get("resolution"),
                 )
 
             music_config_data = v_data.get("music_generate_config")

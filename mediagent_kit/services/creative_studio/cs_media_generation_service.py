@@ -298,14 +298,21 @@ class CSMediaGenerationService(MediaGenerationServiceInterface):
                         {"mediaItemId": int(ref.id), "mediaIndex": 0, "role": "input"}
                     )
 
+        image_cfg = self._config.models.get("image_gemini", {}) or {}
+        resolved_model = generation_model or image_cfg.get(
+            "default", "gemini-nano-banana-2.1"
+        )
+        resolved_resolution = resolution or image_cfg.get("resolution", "2K")
+
         payload: dict[str, Any] = {
             "workspaceId": int(ws_id),
             "prompt": prompt,
-            "generationModel": generation_model,
+            "generationModel": resolved_model,
             "aspectRatio": aspect_ratio,
-            "resolution": resolution,
+            "resolution": resolved_resolution,
             "fileName": file_name,
             "numberOfMedia": 1,
+            "enhancePrompt": False,
         }
         if source_asset_ids:
             payload["sourceAssetIds"] = source_asset_ids
@@ -346,7 +353,7 @@ class CSMediaGenerationService(MediaGenerationServiceInterface):
                 error_message=error_msg,
                 generation_metadata=GenerationMetadata(
                     source="creative_studio",
-                    model=generation_model,
+                    model=resolved_model,
                     prompt=prompt,
                     raw=final_item,
                 ),
@@ -380,7 +387,7 @@ class CSMediaGenerationService(MediaGenerationServiceInterface):
         headers = self._get_headers(token, url)
 
         video_model = generation_model or self._config.models.get("video", {}).get(
-            "default"
+            "default", "gemini-omni-1.2-flash"
         )
         payload: dict[str, Any] = {
             "workspaceId": int(ws_id),
