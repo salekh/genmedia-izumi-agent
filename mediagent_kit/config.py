@@ -37,9 +37,15 @@ class MediagentKitConfig:
         # Hardcoded defaults as fallback
         self.models = {
             "text": {
-                "default": "gemini-3.7-flash",
-                "repair": "gemini-3.7-flash",
-                "enrichment": "gemini-3.7-flash",
+                "default": "gemini-4-neon",
+                "repair": "gemini-4-neon",
+                "enrichment": "gemini-4-neon",
+                "thinking_level": "XHIGH",
+                "fallback_chain": [
+                    {"model": "gemini-4-neon", "thinking_level": "XHIGH"},
+                    {"model": "gemini-4-hydrogen", "thinking_level": "XHIGH"},
+                    {"model": "gemini-4-hydrogen", "thinking_level": "HIGH"},
+                ],
             },
             "image_imagen": {"default": "imagen-4.0-generate-001"},
             "image_gemini": {
@@ -47,7 +53,7 @@ class MediagentKitConfig:
                 "resolution": "2K",
             },
             "video": {"default": "gemini-omni-1.2-flash"},
-            "music": {"default": "lyria-3-clip-preview"},
+            "music": {"default": "lyria-3-pro-preview"},
             "tts": {"default": "gemini-3.1-flash-tts-preview"},
         }
 

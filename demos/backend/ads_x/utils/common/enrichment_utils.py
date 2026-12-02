@@ -27,7 +27,7 @@ from ...instructions.generation import generation_prompts
 logger = logging.getLogger(__name__)
 
 _ART_DIRECTION_BLOCK_RE = re.compile(
-    r"\[ART DIRECTION\s*\(NON-NEGOTIABLE\)\s*->\s*([^\]]+)\]",
+    r"\[ART DIRECTION\s*\(NON-NEGOTIABLE\)\s*(?:->|→)\s*([^\]]*)(?:\]|$)",
     re.IGNORECASE,
 )
 _INTERNAL_TAGS = ("[PRODUCT REQUIRED]", "[CHARACTER REQUIRED]", "[PERSON REQUIRED]")
@@ -246,6 +246,16 @@ async def enrich_prompt_with_llm(
     reconciled_anchors = reconcile_art_direction(
         raw_anchors, cinematography, description
     )
+    # A video clip starts from an already-rendered 2K first frame, which has
+    # already settled set materials, cast, wardrobe, and grooming. Feeding static
+    # Look material descriptors (e.g. "anodised metal and ripstop nylon") into
+    # Omni/Veo pollutes motion prompts with objects absent from the frame.
+    if prompt_type == "video" and reconciled_anchors:
+        reconciled_anchors = {
+            k: v
+            for k, v in reconciled_anchors.items()
+            if k not in {"Aesthetic", "Cast", "Wardrobe", "Grooming"}
+        }
 
     # Construct Raw Input string (also used as clean fallback if LLM fails)
     parts = []

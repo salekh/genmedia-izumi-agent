@@ -445,6 +445,12 @@ PRODUCTION_LOOKS: list[Dict[str, Any]] = [
             "comfort",
             "restaurant",
             "beverage",
+            "travel",
+            "destination",
+            "hospitality",
+            "culture",
+            "vacation",
+            "romantic",
         ],
         "description": (
             "Natural 35mm documentary film — organic grain, accurate neutral whites "
@@ -840,8 +846,9 @@ PRODUCTION_LOOKS: list[Dict[str, Any]] = [
             "ridgeline",
         ],
         "description": (
-            "Open air and open road — wide vistas, hard natural sun, dust and wear, "
-            "gear in real use. Rugged, expansive, adventurous."
+            "Technical outdoor gear & rugged hardware — camping/hiking trails, "
+            "anodised metal, ripstop nylon, hard sun and dust. For rugged gear "
+            "brands, not leisure or cultural travel."
         ),
         "recipe": {
             "style_mode": "COMMERCIAL_PREMIUM",

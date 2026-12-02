@@ -31,6 +31,13 @@ from google.genai import types
 from mediagent_kit.config import MediagentKitConfig
 from mediagent_kit.services import types as asset_types
 from mediagent_kit.services.asset_service import AssetService
+from mediagent_kit.utils.llm_fallback import (
+    PRIMARY_TEXT_MODEL,
+    build_thinking_config,
+    is_fallback_eligible_error,
+    requires_global_endpoint,
+    resolve_text_fallback_chain,
+)
 from mediagent_kit.utils.media_tools import (
     convert_wav_blob_to_mp3_blob,
     strip_audio_from_video_blob,
@@ -48,7 +55,7 @@ logger = logging.getLogger(__name__)
 logger.setLevel(logging.INFO)
 
 
-GEMINI_TEXT_MODEL: Final = "gemini-2.5-flash"
+GEMINI_TEXT_MODEL: Final = PRIMARY_TEXT_MODEL
 
 
 GEMINI_IMAGE_MODEL: Final = "gemini-nano-banana-2.1"
@@ -59,20 +66,10 @@ GEMINI_IMAGE_ASPECT_RATIO: Final = "16:9"
 GEMINI_IMAGE_SIZES = Literal["1K", "2K", "4K"]
 GEMINI_IMAGE_SIZE: Final = "2K"
 
-
-def _requires_global_endpoint(model: str | None) -> bool:
-    """Returns True for Vertex AI models served only on the ``global`` endpoint."""
-    if not model:
-        return False
-    lowered = model.lower()
-    return (
-        "preview" in lowered
-        or "nano-banana" in lowered
-        or lowered.startswith(("gemini-3", "gemini-4"))
-    )
+_requires_global_endpoint = requires_global_endpoint
 
 
-LYRIA_MODEL: Final = "lyria-3-clip-preview"
+LYRIA_MODEL: Final = "lyria-3-pro-preview"
 
 # Lyria 3 model ids all start with this; they speak a different API to Lyria 2.
 LYRIA3_PREFIX: Final = "lyria-3"
@@ -640,6 +637,7 @@ class MediaGenerationService:
         temperature: float | None = None,
         include_thoughts: bool = False,
         thinking_budget: int | None = None,
+        thinking_level: str | None = None,
     ) -> types.GenerateContentResponse:
         # temperature=None -> do NOT set it (preserves the historical API-default
         # behavior for every existing caller). A caller that wants deterministic
@@ -650,20 +648,15 @@ class MediaGenerationService:
         }
         if temperature is not None:
             config_kwargs["temperature"] = temperature
-        # Thinking config (Gemini 2.5+/3.x). When include_thoughts=True the
+        # Thinking config (Gemini 2.5+/3.x/4.x). When include_thoughts=True the
         # model returns its internal reasoning as a separate Part with
-        # part.thought=True alongside the normal response Part. Default
-        # (False / None) preserves the historical behavior -- the model
-        # may still think internally, we just don't ask for the thoughts
-        # back. Useful for evaluation/debugging where seeing WHY the
-        # model said what it said matters.
-        if include_thoughts or thinking_budget is not None:
-            thinking_kwargs: dict = {}
-            if include_thoughts:
-                thinking_kwargs["include_thoughts"] = True
-            if thinking_budget is not None:
-                thinking_kwargs["thinking_budget"] = thinking_budget
-            config_kwargs["thinking_config"] = types.ThinkingConfig(**thinking_kwargs)
+        # part.thought=True alongside the normal response Part.
+        if include_thoughts or thinking_budget is not None or thinking_level:
+            config_kwargs["thinking_config"] = build_thinking_config(
+                thinking_level,
+                include_thoughts=include_thoughts,
+                thinking_budget=thinking_budget,
+            )
         return client.models.generate_content(
             model=model,
             contents=contents,
@@ -692,6 +685,7 @@ class MediaGenerationService:
         temperature: float | None = None,
         include_thoughts: bool = False,
         thinking_budget: int | None = None,
+        thinking_level: str | None = None,
     ) -> asset_types.Asset:
         """Generates text using Gemini, with an optional set of reference images.
 
@@ -699,36 +693,19 @@ class MediaGenerationService:
         historical behavior — unchanged for all existing callers). Pass 0 for
         deterministic / reproducible output (e.g. an evaluation judge).
 
-        ``include_thoughts`` (Gemini 2.5+/3.x): when True, the model's
-        internal reasoning is returned alongside the visible response. The
-        thoughts are saved as a sidecar asset named ``{file_name}.thoughts``
-        so the main asset's blob stays a clean parseable response (e.g.
-        autoraters that expect JSON don't break). Default False preserves
-        the historical behavior for all existing callers.
+        ``include_thoughts`` (Gemini 2.5+/3.x/4.x): when True, the model's
+        internal reasoning is returned alongside the visible response.
 
-        ``thinking_budget``: per-call cap on internal reasoning tokens. None
-        means model default. Higher = more deliberate (and more tokens billed).
+        ``thinking_budget``: per-call cap on internal reasoning tokens.
+        ``thinking_level``: optional level (e.g. ``"XHIGH"``, ``"HIGH"``).
         """
-        if model is None:
-            text_config = self._config.models.get("text", {})
-            if purpose and purpose in text_config:
-                model = text_config[purpose]
-            else:
-                model = text_config.get("default", GEMINI_TEXT_MODEL)
-
-        logger.info(
-            json.dumps(
-                {
-                    "message": "Starting generate_text_with_gemini",
-                    "file_name": file_name,
-                    "model": model,
-                    "prompt": prompt,
-                    "reference_files": reference_image_filenames,
-                    "purpose": purpose,
-                }
-            )
+        text_config = self._config.models.get("text", {}) or {}
+        candidates = resolve_text_fallback_chain(
+            text_config,
+            explicit_model=model,
+            purpose=purpose,
+            explicit_thinking_level=thinking_level,
         )
-
         reference_images = [
             self._get_asset(user_id, reference_image_filename)
             for reference_image_filename in reference_image_filenames
@@ -741,14 +718,65 @@ class MediaGenerationService:
         ]
         contents.append(types.Part.from_text(text=prompt))
 
-        client = self._get_genai_client(model=model)
-        response = self._generate_gemini_text_content(
-            client=client,
-            model=model,
-            contents=contents,
-            temperature=temperature,
-            include_thoughts=include_thoughts,
-            thinking_budget=thinking_budget,
+        response: types.GenerateContentResponse | None = None
+        served_model = candidates[0][0]
+        served_level = candidates[0][1]
+        for idx, (cand_model, cand_level) in enumerate(candidates, start=1):
+            logger.info(
+                json.dumps(
+                    {
+                        "message": "Starting generate_text_with_gemini",
+                        "file_name": file_name,
+                        "model": cand_model,
+                        "thinking_level": cand_level,
+                        "candidate": f"{idx}/{len(candidates)}",
+                        "prompt": prompt,
+                        "reference_files": reference_image_filenames,
+                        "purpose": purpose,
+                    }
+                )
+            )
+            client = self._get_genai_client(model=cand_model)
+            call_kwargs: dict[str, Any] = {
+                "client": client,
+                "model": cand_model,
+                "contents": contents,
+                "temperature": temperature,
+                "include_thoughts": include_thoughts,
+                "thinking_budget": thinking_budget,
+            }
+            if cand_level is not None:
+                call_kwargs["thinking_level"] = cand_level
+            try:
+                response = self._generate_gemini_text_content(**call_kwargs)
+                served_model = cand_model
+                served_level = cand_level
+                break
+            except Exception as exc:
+                if idx >= len(candidates) or not is_fallback_eligible_error(exc):
+                    raise
+                next_model, next_level = candidates[idx]
+                logger.warning(
+                    "generate_text_with_gemini candidate %d/%d failed "
+                    "(model=%s thinking_level=%s err=%s: %s); falling back to "
+                    "model=%s thinking_level=%s",
+                    idx,
+                    len(candidates),
+                    cand_model,
+                    cand_level,
+                    type(exc).__name__,
+                    str(exc)[:240],
+                    next_model,
+                    next_level,
+                )
+
+        assert response is not None
+        model = served_model
+        logger.info(
+            "generate_text_with_gemini served %s via model=%s thinking_level=%s",
+            file_name,
+            served_model,
+            served_level,
         )
 
         if response.prompt_feedback and response.prompt_feedback.block_reason:

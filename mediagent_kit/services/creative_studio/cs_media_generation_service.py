@@ -19,6 +19,7 @@ import datetime
 import json
 import logging
 import random
+import re
 import time
 from typing import Any, Optional
 
@@ -39,8 +40,34 @@ from mediagent_kit.services.types.common import (
     GenerationMetadata,
 )
 from mediagent_kit.utils.auth import bearer, get_google_id_token
+from mediagent_kit.utils.llm_fallback import (
+    build_thinking_config,
+    is_fallback_eligible_error,
+    requires_global_endpoint,
+    resolve_text_fallback_chain,
+)
 
 logger = logging.getLogger(__name__)
+
+_STRAY_ART_DIRECTION_RE = re.compile(
+    r"\[ART DIRECTION\s*\(NON-NEGOTIABLE\)\s*(?:->|→)?[^\]]*(?:\]|$)",
+    re.IGNORECASE,
+)
+_STRAY_INTERNAL_TAGS_RE = re.compile(
+    r"\[(?:PRODUCT|CHARACTER|PERSON)\s+REQUIRED\]",
+    re.IGNORECASE,
+)
+
+
+def _strip_internal_prompt_markup(prompt: str) -> str:
+    """Strips internal Izumi bracket tags before sending prompts to Creative Studio."""
+    if not prompt:
+        return prompt
+    cleaned = _STRAY_ART_DIRECTION_RE.sub("", prompt)
+    cleaned = _STRAY_INTERNAL_TAGS_RE.sub("", cleaned)
+    cleaned = re.sub(r"[ \t]{2,}", " ", cleaned)
+    cleaned = re.sub(r"[ \t]+([,.;:!?])", r"\1", cleaned)
+    return cleaned.strip()
 
 
 class CSMediaGenerationService(MediaGenerationServiceInterface):
@@ -214,14 +241,16 @@ class CSMediaGenerationService(MediaGenerationServiceInterface):
         fall through to its "intelligent fallback" and silently pick a
         template, routing a creative brief into templated mode.
         """
-        model = self._config.models.get("text", {}).get("default", "gemini-2.5-flash")
-        logger.info(f"CSMediaGenerationService: Generating text with model {model}...")
-
-        client = genai.Client(
-            vertexai=True,
-            project=self._config.google_cloud_project,
-            location=self._config.model_target_location or "global",
+        candidates = resolve_text_fallback_chain(
+            self._config.models.get("text", {}),
+            purpose=purpose,
         )
+        # Preserve at least 3 total attempts (matching the 3-step Neon ->
+        # Hydrogen XHIGH -> Hydrogen HIGH chain, or repeating the final
+        # candidate when a caller configures a shorter custom chain).
+        attempt_plan = list(candidates)
+        while len(attempt_plan) < 3:
+            attempt_plan.append(attempt_plan[-1])
 
         # Images the caller attached are sent alongside the prompt. Accepting
         # them and generating from the text alone answers a different question
@@ -231,31 +260,72 @@ class CSMediaGenerationService(MediaGenerationServiceInterface):
             if parts := await self._reference_parts(reference_assets):
                 contents = [*parts, prompt]
 
-        max_attempts = 3
+        max_attempts = len(attempt_plan)
         last_error: Optional[Exception] = None
-        for attempt in range(max_attempts):
+        for attempt, (cand_model, cand_level) in enumerate(attempt_plan):
+            location = (
+                "global"
+                if requires_global_endpoint(cand_model)
+                else (self._config.model_target_location or "global")
+            )
+            logger.info(
+                "CSMediaGenerationService: Generating text with model=%s "
+                "thinking_level=%s location=%s purpose=%s (attempt %d/%d)...",
+                cand_model,
+                cand_level,
+                location,
+                purpose,
+                attempt + 1,
+                max_attempts,
+            )
+            client = genai.Client(
+                vertexai=True,
+                project=self._config.google_cloud_project,
+                location=location,
+            )
+            gen_kwargs: dict[str, Any] = {
+                "model": cand_model,
+                "contents": contents,
+            }
+            if cand_level:
+                gen_kwargs["config"] = genai.types.GenerateContentConfig(
+                    thinking_config=build_thinking_config(cand_level)
+                )
             try:
                 response = await asyncio.to_thread(
                     client.models.generate_content,
-                    model=model,
-                    contents=contents,
+                    **gen_kwargs,
                 )
                 text = self._extract_response_text(response)
                 if text.strip():
+                    logger.info(
+                        "CSMediaGenerationService.generate_text succeeded via "
+                        "model=%s thinking_level=%s location=%s (attempt %d/%d)",
+                        cand_model,
+                        cand_level,
+                        location,
+                        attempt + 1,
+                        max_attempts,
+                    )
                     return text
                 logger.warning(
-                    "CSMediaGenerationService.generate_text: empty response on "
-                    "attempt %d/%d; retrying.",
+                    "CSMediaGenerationService.generate_text: empty response from "
+                    "model=%s thinking_level=%s on attempt %d/%d; continuing.",
+                    cand_model,
+                    cand_level,
                     attempt + 1,
                     max_attempts,
                 )
-            except Exception as e:  # noqa: BLE001 - retry any transient error
+            except Exception as e:  # noqa: BLE001 - retry/fallback transient errors
                 last_error = e
                 logger.warning(
-                    "CSMediaGenerationService.generate_text: error on attempt "
-                    "%d/%d: %s",
+                    "CSMediaGenerationService.generate_text: error from model=%s "
+                    "thinking_level=%s on attempt %d/%d (fallback_eligible=%s): %s",
+                    cand_model,
+                    cand_level,
                     attempt + 1,
                     max_attempts,
+                    is_fallback_eligible_error(e),
                     e,
                 )
             if attempt < max_attempts - 1:
@@ -304,9 +374,10 @@ class CSMediaGenerationService(MediaGenerationServiceInterface):
         )
         resolved_resolution = resolution or image_cfg.get("resolution", "2K")
 
+        clean_prompt = _strip_internal_prompt_markup(prompt)
         payload: dict[str, Any] = {
             "workspaceId": int(ws_id),
-            "prompt": prompt,
+            "prompt": clean_prompt,
             "generationModel": resolved_model,
             "aspectRatio": aspect_ratio,
             "resolution": resolved_resolution,
@@ -389,9 +460,10 @@ class CSMediaGenerationService(MediaGenerationServiceInterface):
         video_model = generation_model or self._config.models.get("video", {}).get(
             "default", "gemini-omni-1.2-flash"
         )
+        clean_prompt = _strip_internal_prompt_markup(prompt)
         payload: dict[str, Any] = {
             "workspaceId": int(ws_id),
-            "prompt": prompt,
+            "prompt": clean_prompt,
             "generationModel": video_model,
             "aspectRatio": aspect_ratio,
             "durationSeconds": duration_seconds,
@@ -540,7 +612,9 @@ class CSMediaGenerationService(MediaGenerationServiceInterface):
         url = f"{backend_url}/api/audios/generate"
         headers = self._get_headers(token, url)
 
-        music_model = model or self._config.models.get("music", {}).get("default")
+        music_model = model or self._config.models.get("music", {}).get(
+            "default", "lyria-3-pro-preview"
+        )
         if music_model == "lyria":
             music_model = "lyria-002"
         payload = {

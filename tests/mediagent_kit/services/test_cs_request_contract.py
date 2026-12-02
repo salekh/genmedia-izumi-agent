@@ -209,8 +209,9 @@ def _text_service(monkeypatch, blobs, captured):
     service._config = MediagentKitConfig()
 
     class _Models:
-        def generate_content(self, model=None, contents=None):
+        def generate_content(self, model=None, contents=None, config=None):
             captured["contents"] = contents
+            captured["config"] = config
             return SimpleNamespace(
                 candidates=[
                     SimpleNamespace(

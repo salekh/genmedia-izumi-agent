@@ -131,7 +131,7 @@ async def generate_scene_first_frame(
                 # This would break legacy version due to function signature and method name mismatch.
                 generated_asset = await mediagen_service.generate_image(
                     workspace_id=workspace_id,
-                    prompt=attempt_prompt,
+                    prompt=enrichment_utils.sanitize_enriched_prompt(attempt_prompt),
                     generation_model=common_utils.configured_image_model(),
                     aspect_ratio=aspect_ratio,
                     resolution=common_utils.configured_image_resolution(),
@@ -270,9 +270,12 @@ async def generate_scene_video(
                 else None
             )
 
+            clean_video_prompt = enrichment_utils.sanitize_enriched_prompt(
+                final_video_prompt
+            )
             video_asset = await mediagen_service.generate_video(
                 workspace_id=workspace_id,
-                prompt=final_video_prompt,
+                prompt=clean_video_prompt,
                 generation_model=common_utils.configured_video_model(),
                 aspect_ratio=aspect_ratio,
                 duration_seconds=int(valid_duration),

@@ -12,8 +12,10 @@ def test_config_defaults():
     with patch.dict(os.environ, {"MEDIAGENT_CONFIG_PATH": ""}):
         with patch("mediagent_kit.config.os.path.exists", return_value=False):
             config = MediagentKitConfig()
-            assert config.models["text"]["default"] == "gemini-3.7-flash"
-            assert config.models["text"]["repair"] == "gemini-3.7-flash"
+            assert config.models["text"]["default"] == "gemini-4-neon"
+            assert config.models["text"]["repair"] == "gemini-4-neon"
+            assert config.models["text"]["thinking_level"] == "XHIGH"
+            assert config.models["music"]["default"] == "lyria-3-pro-preview"
 
 
 def test_config_load_file():
@@ -32,7 +34,7 @@ def test_config_load_file():
                 config = MediagentKitConfig()
                 assert config.models["text"]["default"] == "custom-text-model"
                 # Verify that defaults are still there if not overridden
-                assert config.models["text"]["repair"] == "gemini-3.7-flash"
+                assert config.models["text"]["repair"] == "gemini-4-neon"
                 assert (
                     config.models["image_imagen"]["default"]
                     == "imagen-4.0-generate-001"
