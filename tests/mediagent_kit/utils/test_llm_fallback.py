@@ -195,6 +195,96 @@ def test_fallback_gemini_api_client_forces_global_location_even_in_us_central1()
         assert kwargs["location"] == "global"
 
 
+def test_fallback_gemini_api_client_dual_adk_base_url_and_headers():
+    """Supports both ADK 1.x (base_url) and ADK 2.x (_base_url_and_api_version),
+    plus callable or dict-valued _tracking_headers."""
+    env = {
+        "GOOGLE_GENAI_USE_VERTEXAI": "true",
+        "GOOGLE_CLOUD_PROJECT": "se-genai-testing-hub",
+    }
+
+    # Case 1: ADK 1.29.0 shape — no _base_url_and_api_version, dict _tracking_headers
+    class _Adk1xFallback(FallbackGemini):
+        _base_url_and_api_version = None  # simulates attribute absent/None
+        base_url: str | None = "https://custom-adk1.example"
+
+    m1 = _Adk1xFallback(
+        model="gemini-4-neon",
+        thinking_level="XHIGH",
+        fallback_chain=(("gemini-4-hydrogen", "HIGH"),),
+    )
+    m1.__dict__["_tracking_headers"] = {"x-adk-track": "dict-v1"}
+    with (
+        patch.dict(os.environ, env, clear=False),
+        patch("mediagent_kit.utils.llm_fallback.Client") as mock_client_cls,
+    ):
+        _ = m1.api_client
+        http_opts = mock_client_cls.call_args.kwargs["http_options"]
+        assert http_opts.base_url == "https://custom-adk1.example"
+        assert http_opts.api_version is None
+        assert http_opts.headers == {"x-adk-track": "dict-v1"}
+
+    # Case 2: ADK 2.x shape — _base_url_and_api_version tuple, callable _tracking_headers
+    class _Adk2xFallback(FallbackGemini):
+        @property
+        def _base_url_and_api_version(self):
+            return ("https://custom-adk2.example", "v1beta1")
+
+        def _tracking_headers(self):
+            return {"x-adk-track": "callable-v2"}
+
+    m2 = _Adk2xFallback(
+        model="gemini-4-neon",
+        thinking_level="XHIGH",
+        fallback_chain=(("gemini-4-hydrogen", "HIGH"),),
+    )
+    with (
+        patch.dict(os.environ, env, clear=False),
+        patch("mediagent_kit.utils.llm_fallback.Client") as mock_client_cls,
+    ):
+        _ = m2.api_client
+        http_opts = mock_client_cls.call_args.kwargs["http_options"]
+        assert http_opts.base_url == "https://custom-adk2.example"
+        assert http_opts.api_version == "v1beta1"
+        assert http_opts.headers == {"x-adk-track": "callable-v2"}
+
+
+def test_fallback_gemini_projects_model_omits_unsupported_enterprise_kwarg():
+    """google-genai 1.x Client.__init__ has no 'enterprise' kwarg."""
+    captured: dict[str, object] = {}
+
+    class _Genai1xClient:
+        def __init__(
+            self,
+            *,
+            vertexai=None,
+            project=None,
+            location=None,
+            http_options=None,
+        ):
+            captured.update(
+                vertexai=vertexai,
+                project=project,
+                location=location,
+                http_options=http_options,
+            )
+
+    model = FallbackGemini(
+        model="projects/p/locations/global/publishers/google/models/gemini-4-neon",
+        thinking_level="XHIGH",
+        fallback_chain=(),
+    )
+    env = {"GOOGLE_CLOUD_PROJECT": "se-genai-testing-hub"}
+    with (
+        patch.dict(os.environ, env, clear=False),
+        patch("mediagent_kit.utils.llm_fallback.Client", _Genai1xClient),
+    ):
+        _ = model.api_client
+    assert captured["vertexai"] is True
+    assert captured["location"] == "global"
+    assert "enterprise" not in captured
+
+
 def test_fallback_gemini_and_ads_x_app_roundtrip_serialization():
     model = make_fallback_gemini(NARRATIVE_FALLBACK_CHAIN)
     # Populate cached api_client to prove __getstate__ strips live clients.

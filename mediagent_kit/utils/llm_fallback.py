@@ -30,6 +30,7 @@ return ``404 NOT_FOUND``). This module centralizes:
 from __future__ import annotations
 
 import asyncio
+import inspect
 import logging
 import os
 import warnings
@@ -321,17 +322,37 @@ class FallbackGemini(Gemini):
             inst_dict = state.get("__dict__")
             if isinstance(inst_dict, dict):
                 cleaned = dict(inst_dict)
-                cleaned.pop("api_client", None)
-                cleaned.pop("_live_api_client", None)
+                for attr in (
+                    "api_client",
+                    "_live_api_client",
+                    "_api_backend",
+                    "_live_api_version",
+                ):
+                    cleaned.pop(attr, None)
                 state = dict(state, __dict__=cleaned)
         return state
 
     @cached_property
     def api_client(self) -> Client:
-        """Builds a ``genai.Client`` bound to ``vertex_location`` (``global``)."""
-        base_url, api_version = self._base_url_and_api_version
+        """Builds a ``genai.Client`` bound to ``vertex_location`` (``global``).
+
+        Compatible with both ``google-adk==1.x`` (``self.base_url``) and
+        ``google-adk>=2.x`` (``self._base_url_and_api_version``), as well as
+        callable or dict-valued ``_tracking_headers``.
+        """
+        base_url_and_version = getattr(self, "_base_url_and_api_version", None)
+        if base_url_and_version is not None:
+            base_url, api_version = base_url_and_version
+        else:
+            base_url, api_version = getattr(self, "base_url", None), None
+
+        tracking = getattr(self, "_tracking_headers", None)
+        headers = (
+            tracking() if callable(tracking) else (dict(tracking) if tracking else {})
+        )
+
         http_opts: dict[str, Any] = {
-            "headers": self._tracking_headers(),
+            "headers": headers,
             "retry_options": self.retry_options,
         }
         if base_url:
@@ -348,7 +369,7 @@ class FallbackGemini(Gemini):
         has_api_key = bool(
             os.environ.get("GOOGLE_API_KEY") or os.environ.get("GEMINI_API_KEY")
         )
-        if use_vertex or not has_api_key:
+        if use_vertex or not has_api_key or self.model.startswith("projects/"):
             kwargs["vertexai"] = True
             project = (
                 os.environ.get("GOOGLE_CLOUD_PROJECT")
@@ -370,7 +391,11 @@ class FallbackGemini(Gemini):
                 )
             )
 
-        if self.model.startswith("projects/"):
+        if (
+            self.model.startswith("projects/")
+            and isinstance(Client, type)
+            and "enterprise" in inspect.signature(Client.__init__).parameters
+        ):
             kwargs["enterprise"] = True
 
         return Client(**kwargs)
