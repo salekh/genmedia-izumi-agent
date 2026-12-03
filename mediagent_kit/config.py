@@ -37,14 +37,24 @@ class MediagentKitConfig:
         # Hardcoded defaults as fallback
         self.models = {
             "text": {
-                "default": "gemini-4-argon",
-                "repair": "gemini-4-argon",
-                "enrichment": "gemini-4-argon",
+                "default": "gemini-4-neon",
+                "repair": "gemini-4-neon",
+                "enrichment": "gemini-4-neon",
+                "thinking_level": "XHIGH",
+                "fallback_chain": [
+                    {"model": "gemini-4-neon", "thinking_level": "XHIGH"},
+                    {"model": "gemini-4-hydrogen", "thinking_level": "XHIGH"},
+                    {"model": "gemini-4-hydrogen", "thinking_level": "HIGH"},
+                ],
             },
-            "image_gemini": {"default": "gemini-nano-banana-2.1"},
+            "image_imagen": {"default": "imagen-4.0-generate-001"},
+            "image_gemini": {
+                "default": "gemini-nano-banana-2.1",
+                "resolution": "2K",
+            },
             "video": {"default": "gemini-omni-1.2-flash"},
             "music": {"default": "lyria-3-pro-preview"},
-            "tts": {"default": "gemini-3.8-flash-tts"},
+            "tts": {"default": "gemini-3.1-flash-tts-preview"},
         }
 
         # Resolve mediagent_config.json regardless of the process working

@@ -32,6 +32,13 @@ from google.genai import types
 from mediagent_kit.config import MediagentKitConfig
 from mediagent_kit.services import types as asset_types
 from mediagent_kit.services.asset_service import AssetService
+from mediagent_kit.utils.llm_fallback import (
+    PRIMARY_TEXT_MODEL,
+    build_thinking_config,
+    is_fallback_eligible_error,
+    requires_global_endpoint,
+    resolve_text_fallback_chain,
+)
 from mediagent_kit.utils.media_tools import (
     convert_wav_blob_to_mp3_blob,
     get_media_metadata_from_blob,
@@ -50,7 +57,7 @@ logger = logging.getLogger(__name__)
 logger.setLevel(logging.INFO)
 
 
-GEMINI_TEXT_MODEL: Final = "gemini-4-argon"
+GEMINI_TEXT_MODEL: Final = PRIMARY_TEXT_MODEL
 
 
 GEMINI_IMAGE_MODEL: Final = "gemini-nano-banana-2.1"
@@ -58,6 +65,10 @@ GEMINI_IMAGE_ASPECT_RATIOS = Literal[
     "1:1", "2:3", "3:2", "3:4", "4:3", "9:16", "16:9", "21:9"
 ]
 GEMINI_IMAGE_ASPECT_RATIO: Final = "16:9"
+GEMINI_IMAGE_SIZES = Literal["1K", "2K", "4K"]
+GEMINI_IMAGE_SIZE: Final = "2K"
+
+_requires_global_endpoint = requires_global_endpoint
 
 
 LYRIA_MODEL: Final = "lyria-3-pro-preview"
@@ -74,7 +85,7 @@ LYRIA3_LENGTH_MARGIN_SECONDS: Final = 10
 _LYRIA3_TIMEOUT_SECONDS: Final = 600
 
 
-TTS_MODEL: Final = "gemini-3.8-flash-tts"
+TTS_MODEL: Final = "gemini-3.1-flash-tts-preview"
 # Cloud Text-to-Speech serves these Gemini TTS models only. Later ones, from
 # Gemini 3.8 on, are reached through generateContent instead.
 CLOUD_TTS_MODELS: Final = frozenset(
@@ -215,7 +226,7 @@ class MediaGenerationService:
     ) -> genai.Client:
         project = self._config.google_cloud_project
         if not region:
-            if model and "preview" in model:
+            if _requires_global_endpoint(model):
                 region = "global"
             else:
                 region = self._config.google_cloud_location
@@ -661,13 +672,17 @@ class MediaGenerationService:
         model: str,
         contents: list,
         aspect_ratio: str,
+        image_size: str | None = GEMINI_IMAGE_SIZE,
     ) -> types.GenerateContentResponse:
+        image_config_kwargs: dict[str, Any] = {"aspect_ratio": aspect_ratio}
+        if image_size:
+            image_config_kwargs["image_size"] = image_size
         return client.models.generate_content(
             model=model,
             contents=contents,
             config=types.GenerateContentConfig(
                 response_modalities=["IMAGE"],
-                image_config=types.ImageConfig(aspect_ratio=aspect_ratio),
+                image_config=types.ImageConfig(**image_config_kwargs),
                 candidate_count=1,
             ),
         )
@@ -680,6 +695,7 @@ class MediaGenerationService:
         temperature: float | None = None,
         include_thoughts: bool = False,
         thinking_budget: int | None = None,
+        thinking_level: str | None = None,
     ) -> types.GenerateContentResponse:
         # temperature=None -> do NOT set it (preserves the historical API-default
         # behavior for every existing caller). A caller that wants deterministic
@@ -690,20 +706,15 @@ class MediaGenerationService:
         }
         if temperature is not None:
             config_kwargs["temperature"] = temperature
-        # Thinking config (Gemini 2.5+/3.x). When include_thoughts=True the
+        # Thinking config (Gemini 2.5+/3.x/4.x). When include_thoughts=True the
         # model returns its internal reasoning as a separate Part with
-        # part.thought=True alongside the normal response Part. Default
-        # (False / None) preserves the historical behavior -- the model
-        # may still think internally, we just don't ask for the thoughts
-        # back. Useful for evaluation/debugging where seeing WHY the
-        # model said what it said matters.
-        if include_thoughts or thinking_budget is not None:
-            thinking_kwargs: dict = {}
-            if include_thoughts:
-                thinking_kwargs["include_thoughts"] = True
-            if thinking_budget is not None:
-                thinking_kwargs["thinking_budget"] = thinking_budget
-            config_kwargs["thinking_config"] = types.ThinkingConfig(**thinking_kwargs)
+        # part.thought=True alongside the normal response Part.
+        if include_thoughts or thinking_budget is not None or thinking_level:
+            config_kwargs["thinking_config"] = build_thinking_config(
+                thinking_level,
+                include_thoughts=include_thoughts,
+                thinking_budget=thinking_budget,
+            )
         return client.models.generate_content(
             model=model,
             contents=contents,
@@ -732,6 +743,7 @@ class MediaGenerationService:
         temperature: float | None = None,
         include_thoughts: bool = False,
         thinking_budget: int | None = None,
+        thinking_level: str | None = None,
     ) -> asset_types.Asset:
         """Generates text using Gemini, with an optional set of reference images.
 
@@ -739,36 +751,19 @@ class MediaGenerationService:
         historical behavior — unchanged for all existing callers). Pass 0 for
         deterministic / reproducible output (e.g. an evaluation judge).
 
-        ``include_thoughts`` (Gemini 2.5+/3.x): when True, the model's
-        internal reasoning is returned alongside the visible response. The
-        thoughts are saved as a sidecar asset named ``{file_name}.thoughts``
-        so the main asset's blob stays a clean parseable response (e.g.
-        autoraters that expect JSON don't break). Default False preserves
-        the historical behavior for all existing callers.
+        ``include_thoughts`` (Gemini 2.5+/3.x/4.x): when True, the model's
+        internal reasoning is returned alongside the visible response.
 
-        ``thinking_budget``: per-call cap on internal reasoning tokens. None
-        means model default. Higher = more deliberate (and more tokens billed).
+        ``thinking_budget``: per-call cap on internal reasoning tokens.
+        ``thinking_level``: optional level (e.g. ``"XHIGH"``, ``"HIGH"``).
         """
-        if model is None:
-            text_config = self._config.models.get("text", {})
-            if purpose and purpose in text_config:
-                model = text_config[purpose]
-            else:
-                model = text_config.get("default", GEMINI_TEXT_MODEL)
-
-        logger.info(
-            json.dumps(
-                {
-                    "message": "Starting generate_text_with_gemini",
-                    "file_name": file_name,
-                    "model": model,
-                    "prompt": prompt,
-                    "reference_files": reference_image_filenames,
-                    "purpose": purpose,
-                }
-            )
+        text_config = self._config.models.get("text", {}) or {}
+        candidates = resolve_text_fallback_chain(
+            text_config,
+            explicit_model=model,
+            purpose=purpose,
+            explicit_thinking_level=thinking_level,
         )
-
         reference_images = [
             self._get_asset(user_id, reference_image_filename)
             for reference_image_filename in reference_image_filenames
@@ -781,14 +776,65 @@ class MediaGenerationService:
         ]
         contents.append(types.Part.from_text(text=prompt))
 
-        client = self._get_genai_client(model=model)
-        response = self._generate_gemini_text_content(
-            client=client,
-            model=model,
-            contents=contents,
-            temperature=temperature,
-            include_thoughts=include_thoughts,
-            thinking_budget=thinking_budget,
+        response: types.GenerateContentResponse | None = None
+        served_model = candidates[0][0]
+        served_level = candidates[0][1]
+        for idx, (cand_model, cand_level) in enumerate(candidates, start=1):
+            logger.info(
+                json.dumps(
+                    {
+                        "message": "Starting generate_text_with_gemini",
+                        "file_name": file_name,
+                        "model": cand_model,
+                        "thinking_level": cand_level,
+                        "candidate": f"{idx}/{len(candidates)}",
+                        "prompt": prompt,
+                        "reference_files": reference_image_filenames,
+                        "purpose": purpose,
+                    }
+                )
+            )
+            client = self._get_genai_client(model=cand_model)
+            call_kwargs: dict[str, Any] = {
+                "client": client,
+                "model": cand_model,
+                "contents": contents,
+                "temperature": temperature,
+                "include_thoughts": include_thoughts,
+                "thinking_budget": thinking_budget,
+            }
+            if cand_level is not None:
+                call_kwargs["thinking_level"] = cand_level
+            try:
+                response = self._generate_gemini_text_content(**call_kwargs)
+                served_model = cand_model
+                served_level = cand_level
+                break
+            except Exception as exc:
+                if idx >= len(candidates) or not is_fallback_eligible_error(exc):
+                    raise
+                next_model, next_level = candidates[idx]
+                logger.warning(
+                    "generate_text_with_gemini candidate %d/%d failed "
+                    "(model=%s thinking_level=%s err=%s: %s); falling back to "
+                    "model=%s thinking_level=%s",
+                    idx,
+                    len(candidates),
+                    cand_model,
+                    cand_level,
+                    type(exc).__name__,
+                    str(exc)[:240],
+                    next_model,
+                    next_level,
+                )
+
+        assert response is not None
+        model = served_model
+        logger.info(
+            "generate_text_with_gemini served %s via model=%s thinking_level=%s",
+            file_name,
+            served_model,
+            served_level,
         )
 
         if response.prompt_feedback and response.prompt_feedback.block_reason:
@@ -879,16 +925,19 @@ class MediaGenerationService:
         prompt: str,
         reference_image_filenames: list[str] = [],
         aspect_ratio: GEMINI_IMAGE_ASPECT_RATIOS = GEMINI_IMAGE_ASPECT_RATIO,
+        image_size: GEMINI_IMAGE_SIZES | None = None,
         purpose: str | None = None,
         model: str | None = None,
     ) -> asset_types.Asset:
         """Generates an image using Gemini Image, with an optional set of reference images."""
+        config = self._config.models.get("image_gemini", {}) or {}
         if model is None:
-            config = self._config.models.get("image_gemini", {})
             if purpose and purpose in config:
                 model = config[purpose]
             else:
                 model = config.get("default", GEMINI_IMAGE_MODEL)
+        if image_size is None:
+            image_size = config.get("resolution", GEMINI_IMAGE_SIZE)
 
         logger.info(
             json.dumps(
@@ -896,6 +945,7 @@ class MediaGenerationService:
                     "message": "Starting generate_image_with_gemini",
                     "prompt": prompt,
                     "aspect_ratio": aspect_ratio,
+                    "image_size": image_size,
                     "file_name": file_name,
                     "reference_files": reference_image_filenames,
                     "purpose": purpose,
@@ -916,16 +966,15 @@ class MediaGenerationService:
         ]
         contents.append(types.Part.from_text(text=prompt))
 
-        region = None
-        if "preview" in model:
-            region = "global"
+        region = "global" if _requires_global_endpoint(model) else None
 
-        client = self._get_genai_client(region=region)
+        client = self._get_genai_client(region=region, model=model)
         response = self._generate_gemini_image_content(
             client=client,
             model=model,
             contents=contents,
             aspect_ratio=aspect_ratio,
+            image_size=image_size,
         )
 
         if response.prompt_feedback and response.prompt_feedback.block_reason:
@@ -945,23 +994,32 @@ class MediaGenerationService:
             and response.candidates[0].content
             and response.candidates[0].content.parts
         ):
+            final_inline_data = None
             for part in response.candidates[0].content.parts:
+                # Skip intermediate low-res thinking draft images emitted by
+                # thinking image models (e.g., gemini-nano-banana-2.1), and keep
+                # the final non-thought image part.
+                if getattr(part, "thought", False) is True:
+                    continue
                 if part.inline_data and part.inline_data.data:
-                    image_generate_config = asset_types.ImageGenerateConfig(
-                        model=model,
-                        prompt=prompt,
-                        aspect_ratio=aspect_ratio,
-                        reference_images=reference_images,
-                    )
-                    asset = self._asset_service.save_asset(
-                        user_id=user_id,
-                        mime_type=part.inline_data.mime_type,
-                        file_name=file_name,
-                        blob=part.inline_data.data,
-                        image_generate_config=image_generate_config,
-                    )
-                    logger.info(f"Successfully generated Gemini image: {file_name}")
-                    return asset
+                    final_inline_data = part.inline_data
+            if final_inline_data is not None:
+                image_generate_config = asset_types.ImageGenerateConfig(
+                    model=model,
+                    prompt=prompt,
+                    aspect_ratio=aspect_ratio,
+                    reference_images=reference_images,
+                    resolution=image_size,
+                )
+                asset = self._asset_service.save_asset(
+                    user_id=user_id,
+                    mime_type=final_inline_data.mime_type,
+                    file_name=file_name,
+                    blob=final_inline_data.data,
+                    image_generate_config=image_generate_config,
+                )
+                logger.info(f"Successfully generated Gemini image: {file_name}")
+                return asset
 
         logger.error(f"No image was generated by Gemini Image. Prompt: {prompt}")
         raise ImmediateRetriableAPIError("No image was generated by Gemini Image.")

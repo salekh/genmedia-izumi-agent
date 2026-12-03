@@ -177,9 +177,9 @@ class IzumiMediaGenerationService(MediaGenerationServiceInterface):
     ) -> GeneratedAsset:
         """Generates a still image via the native Gemini image model.
 
-        ``resolution`` is accepted for interface parity; the Gemini image
-        generator does not take an explicit resolution, so it is ignored
-        here (Imagen would use it, but ads_x uses the Gemini image model).
+        Forwards ``resolution`` (e.g. ``"1K"``, ``"2K"``, ``"4K"``) as
+        ``image_size`` so high-fidelity requests are honored instead of
+        silently falling back to the 1K Vertex default.
         """
         reference_image_filenames = self._resolve_refs_to_filenames(reference_assets)
         asset = await asyncio.to_thread(
@@ -189,7 +189,8 @@ class IzumiMediaGenerationService(MediaGenerationServiceInterface):
             prompt=prompt,
             reference_image_filenames=reference_image_filenames,
             aspect_ratio=aspect_ratio,
-            model=generation_model,
+            image_size=resolution or None,
+            model=generation_model or None,
         )
         return self._to_generated_asset(
             asset,

@@ -191,6 +191,13 @@ class GeminiImageModel(enum.StrEnum):
 
 
 @enum.unique
+class GeminiImageResolution(enum.StrEnum):
+    SIZE_1K = "1K"
+    SIZE_2K = "2K"
+    SIZE_4K = "4K"
+
+
+@enum.unique
 class LyriaModel(enum.StrEnum):
     LYRIA_002 = "lyria-002"
     LYRIA_3_CLIP_PREVIEW = "lyria-3-clip-preview"
@@ -287,6 +294,7 @@ class GenerateImageWithGeminiRequest(BaseModel):
     aspect_ratio: GeminiImageAspectRatio
     file_name: str
     model: GeminiImageModel = GeminiImageModel.GEMINI_NANO_BANANA_2_1
+    image_size: GeminiImageResolution = GeminiImageResolution.SIZE_2K
     reference_image_filenames: list[str] = Field(default_factory=list)
 
 

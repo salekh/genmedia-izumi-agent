@@ -164,12 +164,15 @@ async def ingest_assets(tool_context: ToolContext) -> ToolResult:
             demographics = demographics.strip()
             logger.info(f"Casted Virtual Creator: {demographics}")
             creator_prompt = (
-                f"A professional-quality static headshot portrait of a content creator with a clean white background. "
-                f"Description: {demographics}. "
-                f"Pose: Static, looking directly at the camera, neutral but friendly expression. "
-                f"Details: No glasses, no rings, no jewelry. "
-                f"Lighting: Even, natural studio lighting. "
-                f"Style: Realistic, high-detail, non-model, authentic person vibe."
+                "Candid casting-agency headshot portrait photographed on a 35mm full-frame camera "
+                "with an 85mm f/2.8 spherical prime lens against a plain matte neutral off-white plaster backdrop. "
+                f"Subject: {demographics}. "
+                "Facing the lens with relaxed posture, natural slight asymmetry, and a calm, unforced expression. "
+                "Natural unretouched skin texture with visible pores, subtle uneven skin tone, minor fine lines, "
+                "loose flyaway hair strands, and honest eye catchlights. "
+                "Single soft directional window daylight from the side giving gentle modeling and natural shadow falloff "
+                "across the opposite cheek, balanced at 5600K daylight white balance with subtle organic 35mm grain. "
+                "Bare face and hands free of glasses, rings, or jewelry."
             )
 
             import uuid
@@ -188,7 +191,7 @@ async def ingest_assets(tool_context: ToolContext) -> ToolResult:
                 prompt=creator_prompt,
                 generation_model=common_utils.configured_image_model(),
                 aspect_ratio="9:16",
-                resolution="1K",
+                resolution=common_utils.configured_image_resolution(),
                 file_name=creator_filename,
             )
 

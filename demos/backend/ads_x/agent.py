@@ -17,12 +17,16 @@
 import os
 import mediagent_kit
 from mediagent_kit import MediagentKitConfig
+from mediagent_kit.utils.llm_fallback import (
+    NARRATIVE_FALLBACK_CHAIN,
+    ORCHESTRATION_FALLBACK_CHAIN,
+    make_fallback_gemini,
+)
 from google.adk.agents import llm_agent
 from google.adk.agents import loop_agent
 from google.adk.agents.readonly_context import ReadonlyContext
 from google.adk.agents import sequential_agent
 from google.adk.apps.app import App, ResumabilityConfig
-from google.adk.models import Gemini
 from google.adk.tools import AgentTool, FunctionTool
 from google.adk.tools.long_running_tool import LongRunningFunctionTool
 from google.genai import types
@@ -58,17 +62,6 @@ from .tools.parameters import campaign_edit_tools, parameters_tools
 # refuses for want of an approval — stuck rather than expensive.
 MAX_REVIEW_ROUNDS = 10
 
-# The model every agent here runs on, the storyboard writer included.
-AGENT_MODEL = Gemini(
-    model="gemini-4-argon",
-    # Vertex answers 429 when the model has no spare capacity at that moment,
-    # and a single such answer would otherwise end the turn. Only 408, 429 and
-    # 5xx answers are retried, so a call that succeeds takes no longer. The
-    # three retries wait about 1, 2 and 4 seconds, which covers a momentary
-    # shortage without holding the turn long when the shortage lasts.
-    retry_options=types.HttpRetryOptions(attempts=4, initial_delay=1, max_delay=4),
-)
-
 
 async def debug_parameters_callback(*args, **kwargs):
     import logging
@@ -91,10 +84,23 @@ def instrument_agent(agent_name: str):
     return debug_cb
 
 
+# Creative / narrative / brief / strategy / storyboard / editorial-revision
+# agents: Gemini 4 Neon (XHIGH) -> Gemini 4 Hydrogen (XHIGH) -> Hydrogen (HIGH).
+NARRATIVE_MODEL = make_fallback_gemini(
+    NARRATIVE_FALLBACK_CHAIN, vertex_location="global"
+)
+
+# Deterministic single-tool dispatchers, routers, and pass-through gates:
+# Gemini 4 Hydrogen (LOW) -> Hydrogen (MEDIUM) -> Neon (LOW) so trivial
+# routing/accept turns complete in ~1s without stalling on deep reasoning.
+ORCHESTRATION_MODEL = make_fallback_gemini(
+    ORCHESTRATION_FALLBACK_CHAIN, vertex_location="global"
+)
+
 parameters_agent = llm_agent.LlmAgent(
     name="parameters_agent",
     description="Agent that parses the user brief into ad campaign parameters.",
-    model=AGENT_MODEL,
+    model=NARRATIVE_MODEL,
     instruction=f"{parameters_instruction.AGENT_INSTRUCTION}\n\n{parameters_instruction.INSTRUCTION}",
     tools=[FunctionTool(parameters_tools.extract_campaign_parameters)],
     disallow_transfer_to_parent=True,
@@ -106,7 +112,7 @@ parameters_agent = llm_agent.LlmAgent(
 user_assets_agent = llm_agent.LlmAgent(
     name="user_assets_agent",
     description="Agent that ingests the user-provided assets.",
-    model=AGENT_MODEL,
+    model=ORCHESTRATION_MODEL,
     instruction=user_assets_instruction.INSTRUCTION,
     tools=[FunctionTool(user_assets_tools.ingest_assets)],
     before_model_callback=instrument_agent("user_assets_agent"),
@@ -116,7 +122,7 @@ user_assets_agent = llm_agent.LlmAgent(
 storyboard_agent_creative = llm_agent.LlmAgent(
     name="storyboard_agent_creative",
     description="Creates a highly creative, cinematic storyboard invented by the AI.",
-    model=AGENT_MODEL,
+    model=NARRATIVE_MODEL,
     instruction=storyboard_instruction.get_ai_director_instruction,
     tools=[
         FunctionTool(production_tools.recommend_production_recipe),
@@ -130,7 +136,7 @@ storyboard_agent_creative = llm_agent.LlmAgent(
 storyboard_agent_templated = llm_agent.LlmAgent(
     name="storyboard_agent_templated",
     description="Creates a storyboard following a strict template.",
-    model=AGENT_MODEL,
+    model=NARRATIVE_MODEL,
     instruction=storyboard_instruction.get_templated_instruction,
     tools=[
         FunctionTool(production_tools.recommend_production_recipe),
@@ -144,7 +150,7 @@ storyboard_agent_templated = llm_agent.LlmAgent(
 strategy_agent = llm_agent.LlmAgent(
     name="strategy_agent",
     description="Synchronizes campaign strategy and secures the state.",
-    model=AGENT_MODEL,
+    model=NARRATIVE_MODEL,
     instruction=strategy_instruction.INSTRUCTION,
     tools=[
         FunctionTool(strategy_tools.map_strategy_to_metadata),
@@ -166,7 +172,7 @@ strategy_agent = llm_agent.LlmAgent(
 storyboard_router = llm_agent.LlmAgent(
     name="storyboard_router",
     description="Routes the campaign to the correct specialized storyboard generator and persists the output.",
-    model=AGENT_MODEL,
+    model=ORCHESTRATION_MODEL,
     instruction=storyboard_instruction.get_router_instruction,
     tools=[
         AgentTool(agent=storyboard_agent_creative),
@@ -179,7 +185,7 @@ storyboard_router = llm_agent.LlmAgent(
 frames_agent = llm_agent.LlmAgent(
     name="frames_agent",
     description="Renders the audio and every scene's first frame.",
-    model=AGENT_MODEL,
+    model=ORCHESTRATION_MODEL,
     instruction=(
         "Call `generate_scene_frames` once. It renders the narration, the "
         "music and every scene's opening frame, and stops before the videos. "
@@ -193,7 +199,7 @@ frames_agent = llm_agent.LlmAgent(
 videos_agent = llm_agent.LlmAgent(
     name="videos_agent",
     description="Renders the scene videos and stitches the final cut.",
-    model=AGENT_MODEL,
+    model=ORCHESTRATION_MODEL,
     instruction=generation_instruction.INSTRUCTION,
     tools=[
         FunctionTool(generation_tools.generate_scene_videos),
@@ -208,7 +214,7 @@ videos_agent = llm_agent.LlmAgent(
 generation_agent = llm_agent.LlmAgent(
     name="generation_agent",
     description="Agent that generates all media and stitches them together.",
-    model=AGENT_MODEL,
+    model=ORCHESTRATION_MODEL,
     instruction=generation_instruction.INSTRUCTION,
     tools=[
         FunctionTool(generation_tools.generate_all_media),
@@ -258,7 +264,7 @@ costs a full re-render. Never assume an approval that was not given.
 strategy_gate_agent = llm_agent.LlmAgent(
     name="strategy_gate_agent",
     description="Pauses the pipeline for human review of the campaign strategy.",
-    model=AGENT_MODEL,
+    model=NARRATIVE_MODEL,
     instruction=STRATEGY_GATE_INSTRUCTION,
     tools=[
         LongRunningFunctionTool(func=gate_tools.await_strategy_approval),
@@ -347,7 +353,7 @@ between. Media follows an "accept" and nothing else.
 storyboard_gate_agent = llm_agent.LlmAgent(
     name="storyboard_gate_agent",
     description="Pauses the pipeline for human review of the storyboard.",
-    model=AGENT_MODEL,
+    model=NARRATIVE_MODEL,
     instruction=GATE_INSTRUCTION,
     tools=[
         LongRunningFunctionTool(func=gate_tools.await_storyboard_approval),
@@ -417,7 +423,7 @@ checkpoint records an acceptance.
 frame_gate_agent = llm_agent.LlmAgent(
     name="frame_gate_agent",
     description="Pauses for human review of the rendered first frames.",
-    model=AGENT_MODEL,
+    model=ORCHESTRATION_MODEL,
     instruction=FRAME_GATE_INSTRUCTION,
     tools=[
         LongRunningFunctionTool(func=gate_tools.await_frame_approval),
@@ -478,7 +484,7 @@ really do mean all of it. If only the music is wrong, call
 final_cut_gate_agent = llm_agent.LlmAgent(
     name="final_cut_gate_agent",
     description="Pauses for human review of the finished video.",
-    model=AGENT_MODEL,
+    model=ORCHESTRATION_MODEL,
     instruction=FINAL_CUT_GATE_INSTRUCTION,
     tools=[
         LongRunningFunctionTool(func=gate_tools.await_final_cut_approval),
@@ -553,7 +559,7 @@ revision_agent = llm_agent.LlmAgent(
         "Changes a finished campaign: re-renders only what the reviewer names, "
         "then shows them the new cut."
     ),
-    model=AGENT_MODEL,
+    model=ORCHESTRATION_MODEL,
     instruction=_revision_instruction,
     tools=[
         FunctionTool(generation_tools.regenerate_scene),
@@ -630,7 +636,7 @@ def _build_root_sub_agents() -> list:
 # ResumableLlmAgent, not LlmAgent: a transferring root can only be resumed once
 # in stock ADK, which would cap a run at a single review. See resumable_agent.
 root_agent = ResumableLlmAgent(
-    model=AGENT_MODEL,
+    model=ORCHESTRATION_MODEL,
     name="ads_x_agent",
     instruction=root_instruction.get_instruction,
     tools=get_cs_tools(),
