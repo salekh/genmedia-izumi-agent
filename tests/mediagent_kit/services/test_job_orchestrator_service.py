@@ -196,6 +196,7 @@ def test_run_video_stitching_job_success(
 
     mock_canvas = MagicMock()
     mock_canvas.title = "Test Canvas"
+    mock_canvas.user_id = user_id
     mock_timeline = MagicMock()
     mock_canvas.video_timeline = mock_timeline
     mock_canvas_service.get_canvas.return_value = mock_canvas

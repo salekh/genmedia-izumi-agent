@@ -39,8 +39,19 @@ interface HtmlCanvasDetailViewProps {
   onBack: () => void;
 }
 
+const isSafeCanvasUrl = (url?: string): boolean => {
+  if (!url) return false;
+  const trimmed = url.trim();
+  return (
+    trimmed.startsWith('/') ||
+    trimmed.startsWith('https://') ||
+    trimmed.startsWith('http://')
+  );
+};
+
 function HtmlCanvasDetailView({ canvas, onBack }: HtmlCanvasDetailViewProps) {
   const [isLoading, setIsLoading] = useState(true);
+  const safeUrl = isSafeCanvasUrl(canvas.url) ? canvas.url : undefined;
 
   return (
     <Box sx={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
@@ -90,9 +101,10 @@ function HtmlCanvasDetailView({ canvas, onBack }: HtmlCanvasDetailViewProps) {
             <CircularProgress />
           </Box>
         )}
-        {canvas.url && (
+        {safeUrl && (
           <iframe
-            src={canvas.url}
+            src={safeUrl}
+            sandbox="allow-scripts"
             onLoad={() => setIsLoading(false)}
             style={{
               width: '100%',

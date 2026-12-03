@@ -80,10 +80,15 @@ def get_user_id(ctx: Any) -> str:
     return user_id
 
 
+MAX_RESOLVED_TEMPLATE_CHARS = 500_000
+
+
 def resolve_template(template: str, state: dict[str, Any]) -> str:
     """
     Robustly resolves placeholders in a template string using a provided state.
-    Supports nested keys (e.g., {key.subkey}) and recursive resolution.
+    Supports nested keys (e.g., {key.subkey}) with single-pass substitution
+    to prevent recursive expansion DoS and blocks private/dunder attribute
+    traversal.
     """
     if not isinstance(template, str):
         return str(template)
@@ -91,18 +96,29 @@ def resolve_template(template: str, state: dict[str, Any]) -> str:
     def _get_nested_value(data, path):
         parts = path.split(".")
         for part in parts:
+            if not part or part.startswith("_"):
+                return None
             if isinstance(data, dict):
                 data = data.get(part)
-            elif hasattr(data, part):
-                data = getattr(data, part)
+            elif isinstance(data, pydantic.BaseModel) and part in type(
+                data
+            ).model_fields:
+                data = getattr(data, part, None)
+            elif hasattr(data, "__dict__") and part in data.__dict__:
+                data = data.__dict__.get(part)
             else:
                 return None
         return data
 
+    total_len = 0
+
     def _replacer(match):
+        nonlocal total_len
         # Extract the key, removing any triple/double/single braces
         raw_key = match.group()
         key = raw_key.strip("{} ")
+        if not key or key.startswith("_"):
+            return raw_key
 
         # 1. Try exact match in state
         val = state.get(key)
@@ -118,19 +134,18 @@ def resolve_template(template: str, state: dict[str, Any]) -> str:
                 return raw_key
             return raw_key  # Keep as is if not found
 
-        return str(val)
+        rendered = str(val)
+        total_len += len(rendered)
+        if total_len > MAX_RESOLVED_TEMPLATE_CHARS:
+            raise ValueError(
+                "Template resolution exceeded maximum allowed output length."
+            )
+        return rendered
 
-    # Resolve placeholders (handles single, double, and triple braces)
-    # Regex finds anything between braces that isn't another brace
-    # We do multiple passes for recursion
-    result = template
-    for _ in range(3):  # Max 3 levels of recursion
-        new_result = re.sub(r"\{+[a-zA-Z0-9_:.-]+\}+", _replacer, result)
-        if new_result == result:
-            break
-        result = new_result
-
-    return result
+    # Single-pass substitution prevents user-controlled placeholders inside
+    # substituted state values (such as {user_prompt}) from expanding
+    # recursively or probing internal state keys.
+    return re.sub(r"\{+[a-zA-Z0-9_:.-]+\}+", _replacer, template)
 
 
 # Legacy/Internal keys

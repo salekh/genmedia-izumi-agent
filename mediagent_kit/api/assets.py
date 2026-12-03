@@ -13,6 +13,8 @@
 # limitations under the License.
 
 import io
+import os
+import re
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
@@ -20,11 +22,37 @@ from fastapi.responses import RedirectResponse, StreamingResponse
 
 import mediagent_kit.services
 import mediagent_kit.services.aio
+from mediagent_kit.api.auth import verify_api_access
 from mediagent_kit.api.types import Asset, AssetUpdate
 from mediagent_kit.services import AssetService
 from mediagent_kit.services.aio import AsyncAssetService
 
-router = APIRouter()
+router = APIRouter(dependencies=[Depends(verify_api_access)])
+
+SAFE_INLINE_MIME_TYPES = frozenset(
+    {
+        "image/png",
+        "image/jpeg",
+        "image/jpg",
+        "image/webp",
+        "image/gif",
+        "video/mp4",
+        "video/webm",
+        "audio/mpeg",
+        "audio/mp3",
+        "audio/wav",
+        "audio/ogg",
+        "audio/webm",
+        "application/pdf",
+        "text/plain",
+    }
+)
+
+
+def _safe_disposition_filename(name: str) -> str:
+    base = os.path.basename((name or "download").replace("\\", "/"))
+    cleaned = re.sub(r'["\r\n\x00;]', "_", base).strip()
+    return cleaned if cleaned and cleaned not in (".", "..") else "download"
 
 
 def get_asset_service() -> AssetService:
@@ -155,11 +183,13 @@ def download_asset(
 
     try:
         asset_blob = asset_service.get_asset_blob(asset_id, version)
+        safe_name = _safe_disposition_filename(asset_blob.file_name)
         return StreamingResponse(
             io.BytesIO(asset_blob.content),
-            media_type=asset_blob.mime_type,
+            media_type="application/octet-stream",
             headers={
-                "Content-Disposition": f"attachment; filename={asset_blob.file_name}"
+                "Content-Disposition": f'attachment; filename="{safe_name}"',
+                "X-Content-Type-Options": "nosniff",
             },
         )
     except ValueError as e:
@@ -189,19 +219,26 @@ def view_asset(
 
     if version is None:
         url = request.url.replace_query_params(version=asset.current_version)
-        response = RedirectResponse(url=str(url))
-        response.headers["Access-Control-Allow-Origin"] = "*"
-        return response
+        return RedirectResponse(url=str(url))
 
     try:
         asset_blob = asset_service.get_asset_blob(asset_id, version)
+        normalized_mime = (asset_blob.mime_type or "").split(";")[0].strip().lower()
+        headers = {
+            "Cache-Control": "private, max-age=86400",
+            "X-Content-Type-Options": "nosniff",
+        }
+        if normalized_mime in SAFE_INLINE_MIME_TYPES:
+            media_type = normalized_mime
+        else:
+            safe_name = _safe_disposition_filename(asset_blob.file_name)
+            media_type = "application/octet-stream"
+            headers["Content-Disposition"] = f'attachment; filename="{safe_name}"'
+            headers["Content-Security-Policy"] = "sandbox"
         return StreamingResponse(
             io.BytesIO(asset_blob.content),
-            media_type=asset_blob.mime_type,
-            headers={
-                "Cache-Control": "public, max-age=86400",
-                "Access-Control-Allow-Origin": "*",
-            },
+            media_type=media_type,
+            headers=headers,
         )
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e)) from e

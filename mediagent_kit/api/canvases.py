@@ -12,19 +12,23 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import html
 import io
+import re
 from html.parser import HTMLParser
 from typing import Annotated
+from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import HTMLResponse
 
 import mediagent_kit
+from mediagent_kit.api.auth import verify_api_access
 from mediagent_kit.api.types import Canvas, CanvasInfo, CanvasUpdate
 from mediagent_kit.services import AssetService, CanvasService
 from mediagent_kit.services import types as service_types
 
-router = APIRouter()
+router = APIRouter(dependencies=[Depends(verify_api_access)])
 
 
 def get_canvas_service() -> CanvasService:
@@ -149,13 +153,80 @@ def delete_canvas(
         canvas_service.delete_canvas(canvas_id)
 
 
+_FORBIDDEN_BLOCK_TAGS = frozenset(
+    {
+        "script",
+        "iframe",
+        "object",
+        "applet",
+        "form",
+        "svg",
+        "math",
+        "template",
+        "noscript",
+        "foreignobject",
+    }
+)
+_FORBIDDEN_VOID_TAGS = frozenset({"embed", "base", "meta", "link"})
+_URI_ATTRS = frozenset({"src", "srcset", "href", "data", "action", "formaction"})
+_SAFE_URI_PREFIXES = (
+    "http://",
+    "https://",
+    "/",
+    "#",
+    "asset://",
+    "data:image/png;",
+    "data:image/jpeg;",
+    "data:image/jpg;",
+    "data:image/webp;",
+    "data:image/gif;",
+)
+_SAFE_TAG_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9-]*$")
+_SAFE_ATTR_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9_:-]*$")
+_UNSAFE_STYLE_RE = re.compile(
+    r"(?:javascript\s*:|expression\s*\(|vbscript\s*:|behavior\s*:|-moz-binding|@import)",
+    re.IGNORECASE,
+)
+
+CANVAS_CSP_HEADER = (
+    "default-src 'none'; "
+    "base-uri 'none'; "
+    "form-action 'none'; "
+    "object-src 'none'; "
+    "img-src 'self' data: https:; "
+    "media-src 'self' https:; "
+    "style-src 'unsafe-inline'; "
+    "font-src 'self' data:; "
+    "frame-ancestors 'self'"
+)
+
+
+def _sanitize_css_data(data: str) -> str:
+    """Neutralizes HTML breakout and dangerous CSS constructs inside ``<style>``."""
+    # Escape '<' as CSS hex escape so a closing '</style>' tag can never be synthesized.
+    cleaned = data.replace("<", "\\3c ")
+    while True:
+        updated = _UNSAFE_STYLE_RE.sub("", cleaned)
+        if updated == cleaned:
+            break
+        cleaned = updated
+    return cleaned.replace("<", "\\3c ")
+
+
+def _is_safe_uri(value: str) -> bool:
+    cleaned = "".join(c for c in value if ord(c) > 32).lower()
+    return any(cleaned.startswith(p) for p in _SAFE_URI_PREFIXES)
+
+
 class AssetResolvingParser(HTMLParser):
     def __init__(self, workspace_id: str, asset_service: AssetService):
-        super().__init__()
+        super().__init__(convert_charrefs=True)
         self._workspace_id = workspace_id
         self._asset_service = asset_service
         self._output = io.StringIO()
         self._user_assets: dict[str, service_types.Asset] | None = None
+        self._suppressed_tag_depth = 0
+        self._in_style_depth = 0
 
     def get_output(self) -> str:
         return self._output.getvalue()
@@ -168,50 +239,96 @@ class AssetResolvingParser(HTMLParser):
             }
         return self._user_assets
 
-    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        self._output.write(f"<{tag}")
+    def _rewrite_attrs(
+        self, attrs: list[tuple[str, str | None]]
+    ) -> list[tuple[str, str | None]]:
+        safe_attrs: list[tuple[str, str | None]] = []
+        safe_ws = quote(str(self._workspace_id), safe="")
         for attr, value in attrs:
-            if value and value.startswith("asset://"):
-                if attr in ("src", "srcset", "data"):
+            if not _SAFE_ATTR_RE.match(attr):
+                continue
+            attr_lower = attr.lower()
+            if attr_lower.startswith("on") or attr_lower == "srcdoc":
+                continue
+            if value is not None:
+                if attr_lower == "style" and _UNSAFE_STYLE_RE.search(value):
+                    continue
+                if value.startswith("asset://") and attr_lower in (
+                    "src",
+                    "srcset",
+                    "data",
+                ):
                     uri = value[len("asset://") :]
                     parts = uri.split("/")
                     file_name = parts[0]
                     version = parts[1] if len(parts) > 1 else None
                     asset = self._get_user_assets().get(file_name)
                     if asset:
-                        view_url = (
-                            f"/workspaces/{self._workspace_id}/assets/{asset.id}/view"
-                        )
-                        if version:
+                        view_url = f"/workspaces/{safe_ws}/assets/{quote(str(asset.id), safe='')}/view"
+                        if version and version.isdigit():
                             view_url += f"?version={version}"
                         value = view_url
-            self._output.write(f' {attr}="{value}"')
+                elif attr_lower in _URI_ATTRS and not _is_safe_uri(value):
+                    continue
+            safe_attrs.append((attr, value))
+        return safe_attrs
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        tag_lower = tag.lower()
+        if tag_lower in _FORBIDDEN_BLOCK_TAGS:
+            self._suppressed_tag_depth += 1
+            return
+        if tag_lower in _FORBIDDEN_VOID_TAGS or self._suppressed_tag_depth > 0:
+            return
+        if not _SAFE_TAG_RE.match(tag):
+            return
+        if tag_lower == "style":
+            self._in_style_depth += 1
+        self._output.write(f"<{tag}")
+        for attr, value in self._rewrite_attrs(attrs):
+            if value is None:
+                self._output.write(f" {attr}")
+            else:
+                self._output.write(f' {attr}="{html.escape(value, quote=True)}"')
         self._output.write(">")
 
     def handle_endtag(self, tag: str) -> None:
+        tag_lower = tag.lower()
+        if tag_lower in _FORBIDDEN_BLOCK_TAGS:
+            if self._suppressed_tag_depth > 0:
+                self._suppressed_tag_depth -= 1
+            return
+        if tag_lower in _FORBIDDEN_VOID_TAGS or self._suppressed_tag_depth > 0:
+            return
+        if not _SAFE_TAG_RE.match(tag):
+            return
+        if tag_lower == "style" and self._in_style_depth > 0:
+            self._in_style_depth -= 1
         self._output.write(f"</{tag}>")
 
     def handle_data(self, data: str) -> None:
-        self._output.write(data)
+        if self._suppressed_tag_depth > 0:
+            return
+        if self._in_style_depth > 0:
+            self._output.write(_sanitize_css_data(data))
+        else:
+            self._output.write(html.escape(data, quote=False))
 
     def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        tag_lower = tag.lower()
+        if (
+            tag_lower in _FORBIDDEN_BLOCK_TAGS
+            or tag_lower in _FORBIDDEN_VOID_TAGS
+            or self._suppressed_tag_depth > 0
+            or not _SAFE_TAG_RE.match(tag)
+        ):
+            return
         self._output.write(f"<{tag}")
-        for attr, value in attrs:
-            if value and value.startswith("asset://"):
-                if attr in ("src", "srcset", "data"):
-                    uri = value[len("asset://") :]
-                    parts = uri.split("/")
-                    file_name = parts[0]
-                    version = parts[1] if len(parts) > 1 else None
-                    asset = self._get_user_assets().get(file_name)
-                    if asset:
-                        view_url = (
-                            f"/workspaces/{self._workspace_id}/assets/{asset.id}/view"
-                        )
-                        if version:
-                            view_url += f"?version={version}"
-                        value = view_url
-            self._output.write(f' {attr}="{value}"')
+        for attr, value in self._rewrite_attrs(attrs):
+            if value is None:
+                self._output.write(f" {attr}")
+            else:
+                self._output.write(f' {attr}="{html.escape(value, quote=True)}"')
         self._output.write(" />")
 
 
@@ -238,6 +355,13 @@ def view_canvas(
     html_content = canvas.html.content
     parser = AssetResolvingParser(workspace_id, asset_service)
     parser.feed(html_content)
+    parser.close()
     resolved_html = parser.get_output()
 
-    return HTMLResponse(content=resolved_html)
+    return HTMLResponse(
+        content=resolved_html,
+        headers={
+            "Content-Security-Policy": CANVAS_CSP_HEADER,
+            "X-Content-Type-Options": "nosniff",
+        },
+    )

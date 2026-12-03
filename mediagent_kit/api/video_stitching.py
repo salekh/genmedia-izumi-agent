@@ -21,11 +21,12 @@ from typing import Annotated
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 
 import mediagent_kit
+from mediagent_kit.api.auth import verify_api_access
 from mediagent_kit.api.types import Job
 from mediagent_kit.services import CanvasService, JobOrchestratorService
 from mediagent_kit.utils.background_job_runner import FastAPIBackgroundJobRunner
 
-router = APIRouter()
+router = APIRouter(dependencies=[Depends(verify_api_access)])
 
 
 def get_canvas_service() -> CanvasService:
@@ -56,7 +57,9 @@ def stitch_video(
 ) -> Job:
     """Stitches a video from a canvas."""
     canvas = canvas_service.get_canvas(canvas_id)
-    if not canvas or not canvas.video_timeline:
+    if not canvas or canvas.user_id != workspace_id:
+        raise HTTPException(status_code=404, detail="Canvas not found")
+    if not canvas.video_timeline:
         raise HTTPException(
             status_code=400, detail="Canvas does not have a video timeline."
         )

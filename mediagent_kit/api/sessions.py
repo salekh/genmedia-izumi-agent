@@ -23,6 +23,7 @@ from google.api_core import exceptions as gcp_exceptions
 from pydantic import BaseModel, ConfigDict, Field
 from pydantic.alias_generators import to_camel
 
+from mediagent_kit.api.auth import verify_api_access
 from mediagent_kit.services.aio import (
     FirestoreSessionService,
     get_firestore_session_service,
@@ -34,7 +35,7 @@ from mediagent_kit.services.aio.firestore_session_service import (
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter()
+router = APIRouter(dependencies=[Depends(verify_api_access)])
 
 # Source: https://github.com/google/adk-python/blob/0094eea3cadf5fe2e960cc558e467dd2131de1b7/src/google/adk/cli/cli_eval.py#L52
 EVAL_SESSION_ID_PREFIX = "___eval___session___"

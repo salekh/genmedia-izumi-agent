@@ -555,11 +555,21 @@ async def _create_standalone_html_report(
     all_user_assets = await asset_service.list_assets(user_id=user_id)
     user_asset_map = {asset.file_name: asset for asset in all_user_assets}
 
+    user_assets_dir_resolved = user_assets_dir.resolve()
     user_assets_from_log = mab_state_dict.get(common_utils.USER_ASSETS_KEY) or {}
     for filename in user_assets_from_log:
         if filename in user_asset_map:
             asset = user_asset_map[filename]
-            destination_path = user_assets_dir / filename
+            safe_name = Path(str(filename).replace("\\", "/")).name
+            if not safe_name or safe_name in (".", ".."):
+                logger.warning(f"Skipping unsafe user asset filename: {filename!r}")
+                continue
+            destination_path = (user_assets_dir / safe_name).resolve()
+            if not destination_path.is_relative_to(user_assets_dir_resolved):
+                logger.warning(
+                    f"Skipping out-of-bounds user asset path: {filename!r}"
+                )
+                continue
             local_artifact_dirs["user_asset_paths"][filename] = destination_path
             download_tasks.append(
                 _download_and_save(

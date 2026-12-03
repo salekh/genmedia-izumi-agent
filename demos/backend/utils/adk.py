@@ -247,6 +247,122 @@ def sync_request_context(callback_context: Context) -> None:
     )
 
 
+MAX_INTERCEPTED_GCS_BYTES = 50 * 1024 * 1024  # 50 MB
+_RESERVED_GCS_ROOTS = frozenset(
+    {
+        "assets",
+        "users",
+        "source_assets",
+        "workspaces",
+        "artifacts",
+        "brand-guidelines",
+        "renders",
+        "temp",
+    }
+)
+
+
+def _is_valid_scope_segment(value: str | None) -> bool:
+    if not isinstance(value, str) or not value:
+        return False
+    if (
+        "/" in value
+        or "\\" in value
+        or ".." in value
+        or value in (".", "..")
+        or any(c in value for c in ("\x00", "\n", "\r"))
+    ):
+        return False
+    return value.lower() not in _RESERVED_GCS_ROOTS
+
+
+def _download_authorized_gcs_blob(
+    file_uri: str,
+    *,
+    workspace_id: str,
+    user_id: str,
+    app_name: str | None = None,
+    max_bytes: int = MAX_INTERCEPTED_GCS_BYTES,
+) -> bytes:
+    """Downloads a GCS blob only if it resides in the configured bucket under the caller's scope."""
+    import os
+    import posixpath
+    from google.cloud import storage
+
+    if (
+        not isinstance(file_uri, str)
+        or not file_uri.startswith("gs://")
+        or "\\" in file_uri
+        or any(c in file_uri for c in ("\x00", "\n", "\r"))
+    ):
+        raise ValueError("Invalid GCS URI.")
+
+    path = file_uri.removeprefix("gs://")
+    if "/" not in path:
+        raise ValueError("GCS URI must include bucket and object path.")
+    bucket_name, raw_blob_path = path.split("/", 1)
+
+    allowed_bucket = ""
+    use_creative_studio = False
+    try:
+        cfg = mediagent_kit.services.aio.get_config()
+        allowed_bucket = getattr(cfg, "asset_service_gcs_bucket", None) or ""
+        use_creative_studio = bool(getattr(cfg, "use_creative_studio", False))
+    except Exception:
+        allowed_bucket = ""
+    if not allowed_bucket:
+        allowed_bucket = (
+            os.environ.get("ASSET_SERVICE_GCS_BUCKET")
+            or os.environ.get("GENMEDIA_BUCKET")
+            or ""
+        )
+
+    if not allowed_bucket or bucket_name != allowed_bucket:
+        raise PermissionError(
+            f"Blocked unauthorized GCS bucket read for '{bucket_name}'."
+        )
+
+    raw_segments = [seg for seg in raw_blob_path.split("/") if seg]
+    if not raw_segments or any(seg in (".", "..") for seg in raw_segments):
+        raise ValueError("Invalid GCS object path.")
+    blob_path = posixpath.normpath("/".join(raw_segments))
+    if blob_path.startswith("/") or blob_path in (".", ".."):
+        raise ValueError("Invalid GCS object path.")
+
+    if not _is_valid_scope_segment(user_id):
+        raise PermissionError("Invalid user scope for GCS object read.")
+
+    allowed_prefixes = [
+        f"assets/{user_id}/",
+        f"source_assets/{user_id}/",
+        f"users/{user_id}/",
+        f"artifacts/{user_id}/",
+    ]
+    if _is_valid_scope_segment(app_name):
+        allowed_prefixes.append(f"{app_name}/{user_id}/")
+    if (
+        use_creative_studio
+        and isinstance(workspace_id, str)
+        and workspace_id.isdigit()
+    ):
+        allowed_prefixes.append(f"workspaces/{workspace_id}/")
+
+    if not any(blob_path.startswith(prefix) for prefix in allowed_prefixes):
+        raise PermissionError(
+            "Blocked unauthorized cross-scope GCS object read."
+        )
+
+    storage_client = storage.Client()
+    bucket = storage_client.bucket(bucket_name)
+    blob_obj = bucket.blob(blob_path)
+    blob_obj.reload()
+    if blob_obj.size is not None and blob_obj.size > max_bytes:
+        raise ValueError(
+            f"GCS object exceeds maximum allowed size ({max_bytes} bytes)."
+        )
+    return blob_obj.download_as_bytes()
+
+
 async def blob_interceptor_callback(callback_context: Context, llm_request: LlmRequest):
     """Intercepts user messages to process blobs, session artifacts, and Creative Studio asset references."""
     state = None
@@ -295,14 +411,35 @@ async def blob_interceptor_callback(callback_context: Context, llm_request: LlmR
                     file_uri = blob.file_uri
                     file_name = getattr(blob, "display_name", None)
                     if file_uri and file_uri.startswith("gs://"):
-                        from google.cloud import storage
-
-                        path = file_uri.removeprefix("gs://")
-                        bucket_name, blob_path = path.split("/", 1)
-                        storage_client = storage.Client()
-                        bucket = storage_client.bucket(bucket_name)
-                        blob_obj = bucket.blob(blob_path)
-                        blob_data = await asyncio.to_thread(blob_obj.download_as_bytes)
+                        app_name = getattr(
+                            getattr(callback_context, "_invocation_context", None),
+                            "app_name",
+                            None,
+                        )
+                        try:
+                            blob_data = await asyncio.to_thread(
+                                _download_authorized_gcs_blob,
+                                file_uri,
+                                workspace_id=workspace_id,
+                                user_id=user_id,
+                                app_name=app_name,
+                            )
+                        except Exception as exc:
+                            logger.warning(
+                                "Blocked unauthorized or unreadable file_data GCS URI: %s",
+                                exc,
+                            )
+                            blob_data = None
+                            last_content.parts[i] = genai_types.Part(
+                                text="[Blocked unauthorized file reference]"
+                            )
+                    else:
+                        logger.warning(
+                            "Blocked non-GCS file_data URI in user message."
+                        )
+                        last_content.parts[i] = genai_types.Part(
+                            text="[Blocked unauthorized file reference]"
+                        )
 
                 if blob_data and mime_type:
 
@@ -353,12 +490,20 @@ async def blob_interceptor_callback(callback_context: Context, llm_request: LlmR
 
                     except Exception as e:
                         logger.error(f"Failed to save blob as asset: {e}")
+                        if hasattr(part, "file_data") and part.file_data:
+                            last_content.parts[i] = genai_types.Part(
+                                text="[Blocked unverified file reference]"
+                            )
+                elif hasattr(part, "file_data") and part.file_data:
+                    last_content.parts[i] = genai_types.Part(
+                        text="[Blocked unauthorized file reference]"
+                    )
 
                 # Scenario B: Text reference to user-uploaded session artifact
                 elif hasattr(part, "text") and part.text:
                     clean_text = part.text
                     artifact_matches = re.findall(
-                        r"<start_of_user_uploaded_file:\s*([^>]+)>", clean_text
+                        r"<start_of_user_uploaded_file:([^>]+)>", clean_text
                     )
                     for file_name in artifact_matches:
                         file_name = file_name.strip()
@@ -379,15 +524,21 @@ async def blob_interceptor_callback(callback_context: Context, llm_request: LlmR
                                     file_uri = artifact_part.file_data.file_uri
                                     mime_type = artifact_part.file_data.mime_type
                                     if file_uri and file_uri.startswith("gs://"):
-                                        from google.cloud import storage
-
-                                        path = file_uri.removeprefix("gs://")
-                                        bucket_name, blob_path = path.split("/", 1)
-                                        storage_client = storage.Client()
-                                        bucket = storage_client.bucket(bucket_name)
-                                        blob_obj = bucket.blob(blob_path)
+                                        app_name = getattr(
+                                            getattr(
+                                                callback_context,
+                                                "_invocation_context",
+                                                None,
+                                            ),
+                                            "app_name",
+                                            None,
+                                        )
                                         blob_data = await asyncio.to_thread(
-                                            blob_obj.download_as_bytes
+                                            _download_authorized_gcs_blob,
+                                            file_uri,
+                                            workspace_id=workspace_id,
+                                            user_id=user_id,
+                                            app_name=app_name,
                                         )
 
                             if blob_data and mime_type:
@@ -443,9 +594,24 @@ async def blob_interceptor_callback(callback_context: Context, llm_request: LlmR
                             )
 
                     # Scenario C: Reference to a Creative Studio Asset by ID and type
-                    cs_asset_matches = re.findall(
-                        r'<creative_studio_asset\s+id=["\']?([0-9a-fA-F\-]+)["\']?\s+type=["\']?([^"\'>\s]+)["\']?\s*/?>',
-                        clean_text,
+                    use_cs_mode = False
+                    try:
+                        use_cs_mode = bool(
+                            getattr(
+                                mediagent_kit.services.aio.get_config(),
+                                "use_creative_studio",
+                                False,
+                            )
+                        )
+                    except Exception:
+                        use_cs_mode = False
+                    cs_asset_matches = (
+                        re.findall(
+                            r'<creative_studio_asset\s+id=["\']?([0-9a-fA-F\-]+)["\']?\s+type=["\']?([^"\'>\s]+)["\']?\s*/?>',
+                            clean_text,
+                        )
+                        if use_cs_mode
+                        else []
                     )
                     for asset_id, raw_asset_type in cs_asset_matches:
                         logger.info(
@@ -527,8 +693,9 @@ async def blob_interceptor_callback(callback_context: Context, llm_request: LlmR
                             f"Intercepted native asset reference: '{file_name}'."
                         )
                         try:
+                            native_scope = workspace_id if use_cs_mode else user_id
                             asset = await asset_service.get_asset_by_file_name(
-                                user_id=workspace_id, file_name=file_name
+                                user_id=native_scope, file_name=file_name
                             )
                             if not asset:
                                 logger.warning(

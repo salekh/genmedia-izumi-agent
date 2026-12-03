@@ -36,14 +36,18 @@ async def stitch_final_video(tool_context: ToolContext) -> str:
             raise ValueError("video_timeline_canvas_id not found in state.")
 
         canvas_service = mediagent_kit.services.aio.get_canvas_service()
+        user_id = get_user_id_from_context(tool_context)
         canvas = await canvas_service.get_canvas(canvas_id)
         if not canvas or not canvas.video_timeline:
             raise ValueError(
                 f"Canvas with id {canvas_id} not found or has no timeline."
             )
+        if canvas.user_id != user_id:
+            raise PermissionError(
+                f"Not authorized to stitch canvas {canvas_id}."
+            )
 
         video_timeline = canvas.video_timeline
-        user_id = get_user_id_from_context(tool_context)
 
         # Sanitize the title to create a valid filename.
         safe_title = "".join(

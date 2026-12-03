@@ -28,11 +28,23 @@ import { useNavigate, Link as RouterLink } from 'react-router-dom';
 export default function LoginForm() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [error, setError] = useState<string | null>(null);
   const navigate = useNavigate();
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    navigate('/projects');
+    if (!email.trim() || !password) {
+      setError('Please enter a valid email address and password.');
+      return;
+    }
+    if (import.meta.env.VITE_ALLOW_DEMO_AUTH_BYPASS === 'true') {
+      setError(null);
+      navigate('/projects');
+      return;
+    }
+    setError(
+      'Authentication backend is not configured. Sign in through the configured identity provider.',
+    );
   };
 
   return (
@@ -48,7 +60,12 @@ export default function LoginForm() {
         <Typography component="h1" variant="h5">
           Sign in
         </Typography>
-        <Box component="form" onSubmit={handleSubmit} noValidate sx={{ mt: 1 }}>
+        <Box component="form" onSubmit={handleSubmit} sx={{ mt: 1 }}>
+          {error && (
+            <Typography color="error" variant="body2" sx={{ mb: 1 }}>
+              {error}
+            </Typography>
+          )}
           <TextField
             margin="normal"
             required

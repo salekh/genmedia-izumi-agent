@@ -59,6 +59,10 @@ async def load_asset_and_save_as_artifact(
         return "Error: Either asset_id or filename must be provided."
 
     try:
+        asset = await asset_service.get_asset_by_id(load_asset_id)
+        if not asset or asset.user_id != user_id:
+            return f"Error: Asset with ID '{load_asset_id}' not found."
+
         if version:
             asset_blob = await asset_service.get_asset_blob(
                 asset_id=load_asset_id, version=version

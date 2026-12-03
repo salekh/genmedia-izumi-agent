@@ -106,7 +106,7 @@ _GEMINI_TTS_INLINE_TAGS: Final = {
     "laughing": "<laugh>",
     "uhm": "uhm",
 }
-_BRACKET_TAG_RE: Final = re.compile(r"\[\s*([^\[\]]+?)\s*\]")
+_BRACKET_TAG_RE: Final = re.compile(r"\[([^\[\]]+)\]")
 
 
 def _to_gemini_tts_markup(text: str) -> tuple[str, list[str]]:
@@ -114,7 +114,9 @@ def _to_gemini_tts_markup(text: str) -> tuple[str, list[str]]:
     directions: list[str] = []
 
     def translate(match: re.Match[str]) -> str:
-        tag = match.group(1).lower()
+        tag = match.group(1).strip().lower()
+        if not tag:
+            return match.group(0)
         if tag in _GEMINI_TTS_INLINE_TAGS:
             return _GEMINI_TTS_INLINE_TAGS[tag]
         directions.append(tag)

@@ -155,13 +155,15 @@ async def select_recipe_for_campaign(
         candidates, vertical, campaign_theme, campaign_tone, tool_context
     )
 
-    # Return a copy of the Look's recipe so callers cannot mutate the preset.
-    recipe: Dict[str, Any] = dict(chosen["recipe"])
+    # Return a deep copy of the Look's recipe so callers cannot mutate the preset.
+    recipe: Dict[str, Any] = copy.deepcopy(chosen["recipe"])
     recipe["look_name"] = chosen.get("name", "Custom")
     style_mode = recipe.get("style_mode", "COMMERCIAL_PREMIUM")
-    recipe["fidelity_guards"] = production_presets.PRODUCTION_ENCYCLOPEDIA.get(
-        style_mode, {}
-    ).get("FIDELITY_GUARDS", [])
+    recipe["fidelity_guards"] = copy.deepcopy(
+        production_presets.PRODUCTION_ENCYCLOPEDIA.get(style_mode, {}).get(
+            "FIDELITY_GUARDS", []
+        )
+    )
 
     logger.info(f"🎨 [RECIPE] Selected Look '{recipe['look_name']}' (tier={tier})")
 

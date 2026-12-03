@@ -22,15 +22,27 @@ resource "google_service_account" "cloud_run_sa" {
 # Grant the required permissions to the Cloud Run service account
 resource "google_project_iam_member" "cloud_run_sa_roles" {
   for_each = toset([
-    "roles/datastore.user",          # Access Firestore
-    "roles/storage.objectAdmin",     # Access GCS buckets
-    "roles/aiplatform.user",         # Access Vertex AI for generation
-    "roles/logging.logWriter",       # Write logs during runtime
+    "roles/datastore.user",    # Access Firestore
+    "roles/aiplatform.user",   # Access Vertex AI for generation
+    "roles/logging.logWriter", # Write logs during runtime
   ])
 
   project = var.google_cloud_project
   role    = each.key
   member  = "serviceAccount:${google_service_account.cloud_run_sa.email}"
+}
+
+# Scope Cloud Run GCS object access strictly to the application's two buckets
+resource "google_storage_bucket_iam_member" "cloud_run_sa_artifact_bucket_access" {
+  bucket = data.google_storage_bucket.artifact_service_gcs_bucket.name
+  role   = "roles/storage.objectUser"
+  member = "serviceAccount:${google_service_account.cloud_run_sa.email}"
+}
+
+resource "google_storage_bucket_iam_member" "cloud_run_sa_asset_bucket_access" {
+  bucket = data.google_storage_bucket.asset_service_gcs_bucket.name
+  role   = "roles/storage.objectUser"
+  member = "serviceAccount:${google_service_account.cloud_run_sa.email}"
 }
 
 # Service account for Cloud Build (buildtime)
@@ -46,7 +58,6 @@ resource "google_project_iam_member" "cloud_build_sa_roles" {
     "roles/run.admin",               # Deploy and manage Cloud Run services
     "roles/artifactregistry.writer", # Push images to Artifact Registry
     "roles/logging.logWriter",       # Write logs during build
-    "roles/iam.serviceAccountUser",  # Allow Cloud Build to act as the Cloud Run SA
     "roles/storage.objectViewer",    # Read source from GCS
     "roles/storage.objectCreator",   # Write logs to GCS
   ])
@@ -54,4 +65,11 @@ resource "google_project_iam_member" "cloud_build_sa_roles" {
   project = var.google_cloud_project
   role    = each.key
   member  = "serviceAccount:${google_service_account.cloud_build_sa.email}"
+}
+
+# Scope Cloud Build actAs permission strictly to the Cloud Run runtime SA
+resource "google_service_account_iam_member" "cloud_build_act_as_cloud_run_sa" {
+  service_account_id = google_service_account.cloud_run_sa.name
+  role               = "roles/iam.serviceAccountUser"
+  member             = "serviceAccount:${google_service_account.cloud_build_sa.email}"
 }

@@ -12,8 +12,11 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import html as html_lib
+import io
 import json
 import logging
+import re
 from html.parser import HTMLParser
 
 from google.adk.tools import ToolContext
@@ -46,12 +49,146 @@ class AssetUriExtractor(HTMLParser):
         self.handle_starttag(tag, attrs)
 
 
+_FORBIDDEN_BLOCK_TAGS = frozenset(
+    {
+        "script",
+        "iframe",
+        "object",
+        "applet",
+        "form",
+        "svg",
+        "math",
+        "template",
+        "noscript",
+        "foreignobject",
+    }
+)
+_FORBIDDEN_VOID_TAGS = frozenset({"embed", "base", "meta", "link"})
+_URI_ATTRS = frozenset({"src", "srcset", "href", "data", "action", "formaction"})
+_SAFE_URI_PREFIXES = (
+    "http://",
+    "https://",
+    "/",
+    "#",
+    "asset://",
+    "data:image/png;",
+    "data:image/jpeg;",
+    "data:image/jpg;",
+    "data:image/webp;",
+    "data:image/gif;",
+)
+_SAFE_TAG_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9-]*$")
+_SAFE_ATTR_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9_:-]*$")
+_UNSAFE_STYLE_RE = re.compile(
+    r"(?:javascript\s*:|expression\s*\(|vbscript\s*:|behavior\s*:|-moz-binding|@import)",
+    re.IGNORECASE,
+)
+
+
+def _is_safe_uri(value: str) -> bool:
+    cleaned = "".join(c for c in value if ord(c) > 32).lower()
+    return any(cleaned.startswith(p) for p in _SAFE_URI_PREFIXES)
+
+
+class _HtmlSanitizer(HTMLParser):
+    """Strips active scripting elements, event handlers, and unsafe URI schemes."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self._out = io.StringIO()
+        self._suppressed_depth = 0
+        self._in_style_depth = 0
+
+    def get_output(self) -> str:
+        return self._out.getvalue()
+
+    def _write_attrs(self, attrs: list[tuple[str, str | None]]) -> None:
+        for attr, value in attrs:
+            if not _SAFE_ATTR_RE.match(attr):
+                continue
+            attr_lower = attr.lower()
+            if attr_lower.startswith("on") or attr_lower == "srcdoc":
+                continue
+            if value is not None:
+                if attr_lower == "style" and _UNSAFE_STYLE_RE.search(value):
+                    continue
+                if attr_lower in _URI_ATTRS and not _is_safe_uri(value):
+                    continue
+                self._out.write(f' {attr}="{html_lib.escape(value, quote=True)}"')
+            else:
+                self._out.write(f" {attr}")
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        tag_lower = tag.lower()
+        if tag_lower in _FORBIDDEN_BLOCK_TAGS:
+            self._suppressed_depth += 1
+            return
+        if tag_lower in _FORBIDDEN_VOID_TAGS or self._suppressed_depth > 0:
+            return
+        if not _SAFE_TAG_RE.match(tag):
+            return
+        if tag_lower == "style":
+            self._in_style_depth += 1
+        self._out.write(f"<{tag}")
+        self._write_attrs(attrs)
+        self._out.write(">")
+
+    def handle_endtag(self, tag: str) -> None:
+        tag_lower = tag.lower()
+        if tag_lower in _FORBIDDEN_BLOCK_TAGS:
+            if self._suppressed_depth > 0:
+                self._suppressed_depth -= 1
+            return
+        if tag_lower in _FORBIDDEN_VOID_TAGS or self._suppressed_depth > 0:
+            return
+        if not _SAFE_TAG_RE.match(tag):
+            return
+        if tag_lower == "style" and self._in_style_depth > 0:
+            self._in_style_depth -= 1
+        self._out.write(f"</{tag}>")
+
+    def handle_data(self, data: str) -> None:
+        if self._suppressed_depth > 0:
+            return
+        if self._in_style_depth > 0:
+            cleaned = data.replace("<", "\\3c ")
+            while True:
+                updated = _UNSAFE_STYLE_RE.sub("", cleaned)
+                if updated == cleaned:
+                    break
+                cleaned = updated
+            self._out.write(cleaned.replace("<", "\\3c "))
+        else:
+            self._out.write(html_lib.escape(data, quote=False))
+
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        tag_lower = tag.lower()
+        if (
+            tag_lower in _FORBIDDEN_BLOCK_TAGS
+            or tag_lower in _FORBIDDEN_VOID_TAGS
+            or self._suppressed_depth > 0
+            or not _SAFE_TAG_RE.match(tag)
+        ):
+            return
+        self._out.write(f"<{tag}")
+        self._write_attrs(attrs)
+        self._out.write(" />")
+
+
+def _sanitize_html_content(html_content: str) -> str:
+    sanitizer = _HtmlSanitizer()
+    sanitizer.feed(html_content)
+    sanitizer.close()
+    return sanitizer.get_output()
+
+
 async def _process_html_assets(
     user_id: str, html_content: str, asset_service: AssetService
 ) -> tuple[types.Html, list[str]]:
-    """Processes HTML content to find and resolve asset URIs."""
+    """Sanitizes HTML content and resolves asset URIs."""
+    sanitized_html = _sanitize_html_content(html_content)
     parser = AssetUriExtractor()
-    parser.feed(html_content)
+    parser.feed(sanitized_html)
     asset_filenames = parser.asset_filenames
 
     asset_ids = []
@@ -70,7 +207,7 @@ async def _process_html_assets(
                     f"Asset with filename '{filename}' not found for user '{user_id}'"
                 )
                 not_found_assets.append(filename)
-    return types.Html(content=html_content, asset_ids=asset_ids), not_found_assets
+    return types.Html(content=sanitized_html, asset_ids=asset_ids), not_found_assets
 
 
 async def create_html_canvas(

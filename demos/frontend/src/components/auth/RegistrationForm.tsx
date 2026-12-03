@@ -30,14 +30,21 @@ export default function RegistrationForm() {
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
 
+  const [error, setError] = useState<string | null>(null);
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (password !== confirmPassword) {
-      alert("Passwords don't match");
+    if (!email.trim() || !password) {
+      setError('Email and password are required.');
       return;
     }
-    // Handle registration logic here
-    console.log('Email:', email, 'Password:', password);
+    if (password !== confirmPassword) {
+      setError("Passwords don't match");
+      return;
+    }
+    setError(
+      'Standalone registration is disabled; configure an identity provider.',
+    );
   };
 
   return (
@@ -53,7 +60,12 @@ export default function RegistrationForm() {
         <Typography component="h1" variant="h5">
           Sign up
         </Typography>
-        <Box component="form" onSubmit={handleSubmit} noValidate sx={{ mt: 3 }}>
+        <Box component="form" onSubmit={handleSubmit} sx={{ mt: 3 }}>
+          {error && (
+            <Typography color="error" variant="body2" sx={{ mb: 1 }}>
+              {error}
+            </Typography>
+          )}
           <TextField
             margin="normal"
             required

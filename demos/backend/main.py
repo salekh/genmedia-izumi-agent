@@ -116,9 +116,25 @@ adk_server = AdkWebServer(
     agents_dir=agents_dir,
 )
 
+# Build an explicit CORS allowlist instead of wildcard ["*"].
+_raw_origins = os.environ.get("ALLOWED_ORIGINS", "")
+_allowed_origins = [o.strip() for o in _raw_origins.split(",") if o.strip() and o.strip() != "*"]
+if getattr(settings, "CREATIVE_STUDIO_FRONTEND_URL", None):
+    for _o in str(settings.CREATIVE_STUDIO_FRONTEND_URL).split(","):
+        _o = _o.strip()
+        if _o and _o != "*" and _o not in _allowed_origins:
+            _allowed_origins.append(_o)
+if not _allowed_origins:
+    _allowed_origins = [
+        "http://localhost:5173",
+        "http://127.0.0.1:5173",
+        "http://localhost:8000",
+        "http://127.0.0.1:8000",
+    ]
+
 # Get the FastAPI app from the web server
 app = adk_server.get_fast_api_app(
-    allow_origins=["*"],
+    allow_origins=_allowed_origins,
 )
 
 

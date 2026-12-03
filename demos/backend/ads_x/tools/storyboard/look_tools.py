@@ -30,6 +30,7 @@ finalised. `reapply_art_direction` re-stamps the current Look onto existing
 scenes and releases the visuals it invalidates.
 """
 
+import copy
 import logging
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -145,12 +146,14 @@ async def set_look(tool_context: ToolContext, look_name: str) -> ToolResult:
         names = [look["name"] for look in production_presets.PRODUCTION_LOOKS]
         return tool_failure(f"Unknown Look '{look_name}'. Available: {names}")
 
-    recipe: Dict[str, Any] = dict(chosen["recipe"])
+    recipe: Dict[str, Any] = copy.deepcopy(chosen["recipe"])
     recipe["look_name"] = chosen["name"]
     style_mode = recipe.get("style_mode", "COMMERCIAL_PREMIUM")
-    recipe["fidelity_guards"] = (
-        production_presets.PRODUCTION_ENCYCLOPEDIA.get(style_mode) or {}
-    ).get("FIDELITY_GUARDS", [])
+    recipe["fidelity_guards"] = copy.deepcopy(
+        (production_presets.PRODUCTION_ENCYCLOPEDIA.get(style_mode) or {}).get(
+            "FIDELITY_GUARDS", []
+        )
+    )
 
     tool_context.state[RECIPE_KEY] = recipe
     logger.info("🎨 [RECIPE] Look switched to '%s'", chosen["name"])
@@ -176,6 +179,7 @@ async def list_look_options(tool_context: ToolContext, field: str) -> ToolResult
     recipe = _active_recipe(tool_context)
     if recipe is None:
         return tool_failure("No Look selected yet. Choose one with `set_look`.")
+    recipe = copy.deepcopy(recipe)
 
     options = _options_for(key, recipe.get("style_mode", "COMMERCIAL_PREMIUM"))
     path = _EDITABLE[key][0]
@@ -211,6 +215,7 @@ async def edit_look_field(
     recipe = _active_recipe(tool_context)
     if recipe is None:
         return tool_failure("No Look selected yet. Choose one with `set_look`.")
+    recipe = copy.deepcopy(recipe)
 
     path = _EDITABLE[key][0]
     target = recipe
@@ -273,6 +278,7 @@ async def reapply_art_direction(tool_context: ToolContext) -> ToolResult:
     recipe = _active_recipe(tool_context)
     if recipe is None:
         return tool_failure("No Look selected yet. Choose one with `set_look`.")
+    recipe = copy.deepcopy(recipe)
 
     storyboard = tool_context.state.get(common_utils.STORYBOARD_KEY)
     if not isinstance(storyboard, dict) or not storyboard.get("scenes"):

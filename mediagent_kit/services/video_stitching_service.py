@@ -113,7 +113,19 @@ class VideoStitchingService:
                 )
             )
 
-            output_path = os.path.join(temp_dir, output_filename)
+            safe_output_name = os.path.basename(
+                (output_filename or "stitched_video.mp4").replace("\\", "/")
+            )
+            if (
+                not safe_output_name
+                or safe_output_name in (".", "..")
+                or any(c in safe_output_name for c in ("\x00", "\n", "\r"))
+            ):
+                raise ValueError(f"Invalid output filename: {output_filename!r}")
+            output_path = os.path.realpath(os.path.join(temp_dir, safe_output_name))
+            real_temp_dir = os.path.realpath(temp_dir)
+            if not output_path.startswith(real_temp_dir + os.sep):
+                raise ValueError(f"Invalid output path outside temp_dir: {output_filename!r}")
             self._run_ffmpeg(
                 video_input_params,
                 audio_input_params,
@@ -125,7 +137,7 @@ class VideoStitchingService:
             )
 
             final_asset = self._save_output_asset(
-                output_path, user_id, output_filename, self._asset_service
+                output_path, user_id, safe_output_name, self._asset_service
             )
 
             logger.info(f"Successfully stitched video: {timeline.title}")
@@ -172,13 +184,12 @@ class VideoStitchingService:
         max_chars_per_line = int((width * 0.8) / char_width_approx)
         text = textwrap.fill(text, width=max_chars_per_line)
 
-        # Escape ffmpeg special characters in the text
-        text = (
-            text.replace("\\", "\\\\")
-            .replace("'", r"\'")
-            .replace(":", r"\:")
-            .replace("%", r"\%")
-        )
+        # Write placeholder text to a temp file and disable FFmpeg text
+        # expansion (`expansion=none`) to prevent drawtext filtergraph
+        # injection, local file read (`%{file:...}`), and SSRF.
+        text_path = os.path.join(temp_dir, f"placeholder_{index}.txt")
+        with open(text_path, "w", encoding="utf-8") as text_file:
+            text_file.write(text.replace("\x00", ""))
 
         # Construct absolute path to the font file
         package_root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
@@ -187,6 +198,12 @@ class VideoStitchingService:
         )
         logger.info(f"Using font path: {font_path}")
 
+        def _escape_ffmpeg_path(p: str) -> str:
+            return p.replace("\\", "\\\\").replace(":", r"\:").replace("'", r"\'")
+
+        safe_font_path = _escape_ffmpeg_path(font_path)
+        safe_text_path = _escape_ffmpeg_path(text_path)
+
         command = [
             get_ffmpeg_exe(),
             "-f",
@@ -194,7 +211,7 @@ class VideoStitchingService:
             "-i",
             f"color=c=black:s={width}x{height}:d={duration}",
             "-vf",
-            f"drawtext=fontfile={font_path}:text='{text}':x=(w-text_w)/2:y=(h-text_h)/2:fontsize=48:fontcolor=white",
+            f"drawtext=fontfile='{safe_font_path}':textfile='{safe_text_path}':expansion=none:x=(w-text_w)/2:y=(h-text_h)/2:fontsize=48:fontcolor=white",
             "-y",
             placeholder_path,
         ]

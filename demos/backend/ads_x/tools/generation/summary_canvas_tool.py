@@ -167,7 +167,11 @@ CSS = """
 
 async def create_campaign_summary(tool_context: ToolContext) -> ToolResult:
     """Generates a visual HTML summary of the campaign and saves it as a Canvas."""
+    import html as html_lib
     import logging
+
+    def _esc(val: Any) -> str:
+        return html_lib.escape(str(val), quote=True)
 
     logger = logging.getLogger(__name__)
     logger.error(
@@ -242,7 +246,7 @@ async def create_campaign_summary(tool_context: ToolContext) -> ToolResult:
         "</head><body>",
         "<div class='header-container'>",
         f"<h1>✨ Campaign Orchestration Summary</h1>",
-        f"<div class='badge'>Template: {template_name}</div>",
+        f"<div class='badge'>Template: {_esc(template_name)}</div>",
         "</div>",
     ]
 
@@ -252,8 +256,8 @@ async def create_campaign_summary(tool_context: ToolContext) -> ToolResult:
         # Clean lists into beautiful comma-separated strings
         def _fmt(val: Any) -> str:
             if isinstance(val, list):
-                return ", ".join(str(v) for v in val)
-            return str(val)
+                return _esc(", ".join(str(v) for v in val))
+            return _esc(val)
 
         style_mode = _fmt(master_recipe.get("style_mode", "COMMERCIAL_PREMIUM"))
         brand_arch = _fmt(master_recipe.get("brand_archetype", ""))
@@ -351,7 +355,7 @@ async def create_campaign_summary(tool_context: ToolContext) -> ToolResult:
     # Left Column: User Brief
     html_parts.append(
         f'<div><div class="prompt-box highlight"><div class="prompt-label">📝 User Campaign Brief</div>'
-        f'<div class="prompt-value">{user_brief}</div></div></div>'
+        f'<div class="prompt-value">{_esc(user_brief)}</div></div></div>'
     )
 
     # Right Column: Template Context & Audio
@@ -359,17 +363,17 @@ async def create_campaign_summary(tool_context: ToolContext) -> ToolResult:
     if template_def:
         html_parts.append(
             f'<div class="prompt-box"><div class="prompt-label">📌 Strategic Context</div>'
-            f'<div class="prompt-value"><b>Theme:</b> {template_def.description}<br>'
-            f'<b>Tone & Voice:</b> {", ".join(template_def.brand_personality)}</div></div>'
+            f'<div class="prompt-value"><b>Theme:</b> {_esc(template_def.description)}<br>'
+            f'<b>Tone & Voice:</b> {_esc(", ".join(template_def.brand_personality))}</div></div>'
         )
 
     html_parts.append(
         f'<div class="prompt-box"><div class="prompt-label">🎵 Background Music Prompt</div>'
-        f'<div class="prompt-value">{bg_music_prompt.get("description", "None")}</div>'
+        f'<div class="prompt-value">{_esc(bg_music_prompt.get("description", "None"))}</div>'
     )
     if bg_music_filename:
         html_parts.append(
-            f'<div style="margin-top:12px"><audio controls src="asset://{bg_music_filename}"></audio></div>'
+            f'<div style="margin-top:12px"><audio controls src="asset://{_esc(bg_music_filename)}"></audio></div>'
         )
     html_parts.append("</div></div></div>")  # End prompt-box, right col, grid, section
 
@@ -417,13 +421,13 @@ async def create_campaign_summary(tool_context: ToolContext) -> ToolResult:
         # Top Left: Strategy & Direction
         html_parts.append(
             f'<div class="col"><div class="col-header">🎯 Scene {i + 1}: Strategy & Direction</div>'
-            f'<div style="font-weight:600; font-size:16px; margin-bottom:12px; color:var(--primary);">{scene.get("topic", "Untitled")}</div>'
+            f'<div style="font-weight:600; font-size:16px; margin-bottom:12px; color:var(--primary);">{_esc(scene.get("topic", "Untitled"))}</div>'
         )
 
         if template_scene:
             html_parts.append(
                 f'<div class="prompt-box"><div class="prompt-label">📌 Strategy Mapping (Directive)</div>'
-                f'<div class="prompt-value">{template_scene.asset_guidance}</div></div>'
+                f'<div class="prompt-value">{_esc(template_scene.asset_guidance)}</div></div>'
             )
 
         # Final Cinematography (Formatted beautifully row-by-row)
@@ -432,14 +436,14 @@ async def create_campaign_summary(tool_context: ToolContext) -> ToolResult:
 
         def _clean(val: Any) -> str:
             if isinstance(val, list):
-                return ", ".join(str(v) for v in val)
-            return str(val)
+                return _esc(", ".join(str(v) for v in val))
+            return _esc(val)
 
         if isinstance(final_cine, dict):
             for k, v in final_cine.items():
                 if v:
                     clean_v = _clean(v)
-                    cine_html += f'<div style="background: #1e293b; color: #f8fafc; padding: 6px 12px; border-radius: 6px; font-size: 0.85rem; margin-bottom: 6px;"><b>{k}:</b> {clean_v}</div>'
+                    cine_html += f'<div style="background: #1e293b; color: #f8fafc; padding: 6px 12px; border-radius: 6px; font-size: 0.85rem; margin-bottom: 6px;"><b>{_esc(k)}:</b> {clean_v}</div>'
         else:
             clean_cine = _clean(final_cine)
             cine_html = f'<div style="background: #1e293b; color: #f8fafc; padding: 6px 12px; border-radius: 6px; font-size: 0.85rem;">{clean_cine}</div>'
@@ -459,7 +463,7 @@ async def create_campaign_summary(tool_context: ToolContext) -> ToolResult:
 
         if vid_file:
             html_parts.append(
-                f'<div class="prompt-label" style="margin-top:8px;">Video</div><video controls src="asset://{vid_file}"></video>'
+                f'<div class="prompt-label" style="margin-top:8px;">Video</div><video controls src="asset://{_esc(vid_file)}"></video>'
             )
         else:
             html_parts.append(
@@ -468,7 +472,7 @@ async def create_campaign_summary(tool_context: ToolContext) -> ToolResult:
 
         if img_file:
             html_parts.append(
-                f'<div class="prompt-label">First Frame</div><img src="asset://{img_file}">'
+                f'<div class="prompt-label">First Frame</div><img src="asset://{_esc(img_file)}">'
             )
 
         html_parts.append("</div></div>")  # End Top Right Col, End ROW 1
@@ -482,7 +486,7 @@ async def create_campaign_summary(tool_context: ToolContext) -> ToolResult:
         if enrich_vid:
             html_parts.append(
                 f'<div class="prompt-box highlight"><div class="prompt-label">🎬 Final Video Prompt (Enriched)</div>'
-                f'<div class="prompt-value">{enrich_vid}</div></div>'
+                f'<div class="prompt-value">{_esc(enrich_vid)}</div></div>'
             )
         else:
             fallback_desc = scene.get("video_prompt", {}).get(
@@ -490,7 +494,7 @@ async def create_campaign_summary(tool_context: ToolContext) -> ToolResult:
             )
             html_parts.append(
                 f'<div class="prompt-box highlight"><div class="prompt-label">🎬 Final Video Prompt</div>'
-                f'<div class="prompt-value">{fallback_desc}</div></div>'
+                f'<div class="prompt-value">{_esc(fallback_desc)}</div></div>'
             )
 
         img_desc = scene.get("first_frame_prompt", {}).get(
@@ -499,12 +503,12 @@ async def create_campaign_summary(tool_context: ToolContext) -> ToolResult:
         if enrich_img:
             html_parts.append(
                 f'<div class="prompt-box"><div class="prompt-label">🖼️ Final First-Frame Prompt (Enriched)</div>'
-                f'<div class="prompt-value">{enrich_img}</div></div>'
+                f'<div class="prompt-value">{_esc(enrich_img)}</div></div>'
             )
         else:
             html_parts.append(
                 f'<div class="prompt-box"><div class="prompt-label">🖼️ Base First-Frame Prompt</div>'
-                f'<div class="prompt-value">{img_desc}</div></div>'
+                f'<div class="prompt-value">{_esc(img_desc)}</div></div>'
             )
 
         html_parts.append("</div></div>")  # End Footer Col, End scene-card
@@ -518,7 +522,7 @@ async def create_campaign_summary(tool_context: ToolContext) -> ToolResult:
         if final_file:
             html_parts.append(
                 f'<div class="section"><div class="section-title">🏆 Final Stitched Delivery</div>'
-                f'<div class="final-video-container"><video controls src="asset://{final_file}" class="final-video" style="max-height:600px;"></video></div></div>'
+                f'<div class="final-video-container"><video controls src="asset://{_esc(final_file)}" class="final-video" style="max-height:600px;"></video></div></div>'
             )
 
     html_parts.append("</body></html>")

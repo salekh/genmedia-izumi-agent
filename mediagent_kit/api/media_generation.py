@@ -19,6 +19,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 from pydantic import BaseModel
 
 import mediagent_kit
+from mediagent_kit.api.auth import verify_api_access
 from mediagent_kit.api.types import (
     GenerateImageWithGeminiRequest,
     GenerateImageWithImagenRequest,
@@ -30,7 +31,7 @@ from mediagent_kit.api.types import (
 from mediagent_kit.services import JobOrchestratorService
 from mediagent_kit.utils.background_job_runner import FastAPIBackgroundJobRunner
 
-router = APIRouter()
+router = APIRouter(dependencies=[Depends(verify_api_access)])
 
 
 def get_job_orchestrator_service(

@@ -16,8 +16,10 @@
 
 from datetime import datetime, timezone
 import logging
+import re
 import time
 from typing import Any, Optional
+from urllib.parse import quote
 
 import httpx
 
@@ -47,6 +49,17 @@ from mediagent_kit.utils.auth import bearer, get_google_id_token
 from mediagent_kit.utils.context import get_request_context
 
 logger = logging.getLogger(__name__)
+
+_SAFE_PATH_ID_RE = re.compile(r"^[A-Za-z0-9_-]+$")
+
+
+def _validate_path_id(value: Any, field_name: str) -> str:
+    raw = str(value).strip() if value is not None else ""
+    if not raw or not _SAFE_PATH_ID_RE.fullmatch(raw):
+        raise ValidationError(
+            f"Invalid {field_name}: '{value}'. Must be a non-empty alphanumeric/hyphen/underscore identifier."
+        )
+    return quote(raw, safe="")
 
 
 class CSTimelineService(VideoTimelineServiceInterface):
@@ -438,8 +451,9 @@ class CSTimelineService(VideoTimelineServiceInterface):
     async def get_timeline(self, timeline_id: str) -> Optional[ScopedVideoTimeline]:
         """Returns the timeline by ID from Creative Studio backend."""
         token = self._get_user_auth_token()
+        safe_timeline_id = _validate_path_id(timeline_id, "timeline_id")
         backend_url = (self._config.cs_backend_url or "http://backend:8080").rstrip("/")
-        url = f"{backend_url}/api/workbench/timelines/{timeline_id}"
+        url = f"{backend_url}/api/workbench/timelines/{safe_timeline_id}"
         headers = self._get_headers(token, url)
 
         async with httpx.AsyncClient() as client:
@@ -459,8 +473,9 @@ class CSTimelineService(VideoTimelineServiceInterface):
     ) -> None:
         """Replaces the timeline content on Creative Studio backend."""
         token = self._get_user_auth_token()
+        safe_timeline_id = _validate_path_id(timeline_id, "timeline_id")
         backend_url = (self._config.cs_backend_url or "http://backend:8080").rstrip("/")
-        url = f"{backend_url}/api/workbench/timelines/{timeline_id}"
+        url = f"{backend_url}/api/workbench/timelines/{safe_timeline_id}"
 
         payload = self._to_cs_payload(timeline)
         headers = self._get_headers(token, url)
@@ -479,8 +494,9 @@ class CSTimelineService(VideoTimelineServiceInterface):
         """Renders the timeline to a single video asset using Creative Studio backend."""
         token = self._get_user_auth_token()
         ws_id = self._get_workspace_id()
+        safe_timeline_id = _validate_path_id(timeline_id, "timeline_id")
         backend_url = (self._config.cs_backend_url or "http://backend:8080").rstrip("/")
-        url = f"{backend_url}/api/workbench/timelines/{timeline_id}/render"
+        url = f"{backend_url}/api/workbench/timelines/{safe_timeline_id}/render"
         headers = self._get_headers(token, url)
 
         async with httpx.AsyncClient(timeout=60.0) as client:
@@ -494,7 +510,8 @@ class CSTimelineService(VideoTimelineServiceInterface):
                 raise BackendError("No item ID returned from CS timeline render")
 
             # Polling loop
-            poll_url = f"{backend_url}/api/gallery/item/{item_id}"
+            safe_item_id = _validate_path_id(item_id, "item_id")
+            poll_url = f"{backend_url}/api/gallery/item/{safe_item_id}"
             start_time = time.time()
             curr_interval = 2.0
             timeout = 600
@@ -571,8 +588,9 @@ class CSTimelineService(VideoTimelineServiceInterface):
     async def delete_timeline(self, timeline_id: str) -> None:
         """Deletes the timeline document on Creative Studio backend."""
         token = self._get_user_auth_token()
+        safe_timeline_id = _validate_path_id(timeline_id, "timeline_id")
         backend_url = (self._config.cs_backend_url or "http://backend:8080").rstrip("/")
-        url = f"{backend_url}/api/workbench/timelines/{timeline_id}"
+        url = f"{backend_url}/api/workbench/timelines/{safe_timeline_id}"
         headers = self._get_headers(token, url)
 
         async with httpx.AsyncClient() as client:

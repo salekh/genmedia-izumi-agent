@@ -60,7 +60,7 @@ const style = {
 };
 
 const isValidEmail = (email: string) => {
-  return /\S+@\S+\.\S+/.test(email);
+  return email.length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
 };
 
 export default function ShareModal({

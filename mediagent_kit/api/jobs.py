@@ -21,11 +21,12 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException
 
 import mediagent_kit
+from mediagent_kit.api.auth import verify_api_access
 from mediagent_kit.api.types import Job
 from mediagent_kit.services import JobService
 from mediagent_kit.services.types.jobs import JobStatus
 
-router = APIRouter()
+router = APIRouter(dependencies=[Depends(verify_api_access)])
 
 
 def get_job_service() -> JobService:
@@ -56,4 +57,4 @@ def get_jobs(
     offset: int = 0,
 ) -> list[Job]:
     """Gets all jobs for a user."""
-    return job_service.get_jobs(user_id, status, limit, offset)
+    return job_service.get_jobs(workspace_id, status, limit, offset)

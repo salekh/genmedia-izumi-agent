@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 import uuid
 from datetime import UTC, datetime
@@ -56,6 +57,65 @@ def _event_from_dict(data: dict[str, Any]) -> Event:
     if "timestamp" in data and isinstance(data["timestamp"], datetime):
         data["timestamp"] = data["timestamp"].timestamp()
     return Event.model_validate(data)
+
+
+def _validate_doc_segment(value: str, field_name: str) -> str:
+    """Rejects Firestore path-traversal segments and control characters."""
+    if (
+        not isinstance(value, str)
+        or not value
+        or "/" in value
+        or "\\" in value
+        or value in (".", "..")
+        or ".." in value
+        or any(c in value for c in ("\x00", "\n", "\r"))
+    ):
+        raise ValueError(f"Invalid {field_name}: {value!r}")
+    return value
+
+
+def _user_state_doc_id(app_name: str, user_id: str) -> str:
+    """Collision-free Firestore document ID for ``(app_name, user_id)`` user state."""
+    payload = f"{len(app_name)}:{app_name}:{len(user_id)}:{user_id}".encode("utf-8")
+    return hashlib.sha256(payload).hexdigest()
+
+
+def _user_state_identity_matches(
+    doc_data: dict[str, Any] | None,
+    *,
+    app_name: str,
+    user_id: str,
+) -> bool:
+    if not isinstance(doc_data, dict):
+        return False
+    stored_app = doc_data.get("app_name")
+    stored_user = doc_data.get("user_id")
+    if stored_app is not None and stored_app != app_name:
+        return False
+    if stored_user is not None and stored_user != user_id:
+        return False
+    return True
+
+
+def _session_identity_matches(
+    session_data: Any, *, app_name: str, user_id: str, session_id: str
+) -> bool:
+    """Verifies a Firestore session doc belongs to the exact requested tuple.
+
+    Guards against delimiter collisions in ``{app_name}_{user_id}_{session_id}``.
+    """
+    if not isinstance(session_data, dict):
+        return True
+    stored_app = session_data.get("app_name")
+    stored_user = session_data.get("user_id")
+    stored_sid = session_data.get("session_id")
+    if stored_app is not None and stored_app != app_name:
+        return False
+    if stored_user is not None and stored_user != user_id:
+        return False
+    if stored_sid is not None and stored_sid != session_id:
+        return False
+    return True
 
 
 def _extract_state_delta(
@@ -108,6 +168,10 @@ class FirestoreSessionService(BaseSessionService):
         if session_id is None:
             session_id = str(uuid.uuid4())
 
+        _validate_doc_segment(app_name, "app_name")
+        _validate_doc_segment(user_id, "user_id")
+        _validate_doc_segment(session_id, "session_id")
+
         doc_id = f"{app_name}_{user_id}_{session_id}"
         session_ref = self._client.collection(self._sessions_collection).document(
             doc_id
@@ -116,6 +180,16 @@ class FirestoreSessionService(BaseSessionService):
         # Check if session already exists
         session_doc = await asyncio.to_thread(session_ref.get)
         if session_doc.exists:
+            existing_data = session_doc.to_dict()
+            if not _session_identity_matches(
+                existing_data,
+                app_name=app_name,
+                user_id=user_id,
+                session_id=session_id,
+            ):
+                raise PermissionError(
+                    "Session document ID collision with another owner's session."
+                )
             logging.warning(
                 f"Session with id '{session_id}' for user '{user_id}' already exists. Overwriting."
             )
@@ -143,13 +217,19 @@ class FirestoreSessionService(BaseSessionService):
                 app_state_ref.set, {"state": app_state_delta}, merge=True
             )
 
+        user_state_id = _user_state_doc_id(app_name, user_id)
         if user_state_delta:
-            user_state_id = f"{app_name}_{user_id}"
             user_state_ref = self._client.collection(
                 self._user_state_collection
             ).document(user_state_id)
             await asyncio.to_thread(
-                user_state_ref.set, {"state": user_state_delta}, merge=True
+                user_state_ref.set,
+                {
+                    "app_name": app_name,
+                    "user_id": user_id,
+                    "state": user_state_delta,
+                },
+                merge=True,
             )
 
         # Fetch the created session to get the server timestamp
@@ -163,14 +243,19 @@ class FirestoreSessionService(BaseSessionService):
         )
         user_state_doc = await asyncio.to_thread(
             self._client.collection(self._user_state_collection)
-            .document(f"{app_name}_{user_id}")
+            .document(user_state_id)
             .get
         )
         app_state = (
             app_state_doc.to_dict().get("state", {}) if app_state_doc.exists else {}
         )
+        raw_user_state = user_state_doc.to_dict() if user_state_doc.exists else None
         user_state = (
-            user_state_doc.to_dict().get("state", {}) if user_state_doc.exists else {}
+            raw_user_state.get("state", {})
+            if _user_state_identity_matches(
+                raw_user_state, app_name=app_name, user_id=user_id
+            )
+            else {}
         )
 
         merged_state = {}
@@ -196,6 +281,10 @@ class FirestoreSessionService(BaseSessionService):
         config: GetSessionConfig | None = None,
     ) -> Session | None:
         """Fetch the session document and its related data."""
+        _validate_doc_segment(app_name, "app_name")
+        _validate_doc_segment(user_id, "user_id")
+        _validate_doc_segment(session_id, "session_id")
+
         doc_id = f"{app_name}_{user_id}_{session_id}"
         session_ref = self._client.collection(self._sessions_collection).document(
             doc_id
@@ -206,12 +295,19 @@ class FirestoreSessionService(BaseSessionService):
             return None
 
         session_data = session_doc.to_dict()
+        if not _session_identity_matches(
+            session_data,
+            app_name=app_name,
+            user_id=user_id,
+            session_id=session_id,
+        ):
+            return None
 
         # Fetch app and user state
         app_state_doc = await asyncio.to_thread(
             self._client.collection(self._app_state_collection).document(app_name).get
         )
-        user_state_id = f"{app_name}_{user_id}"
+        user_state_id = _user_state_doc_id(app_name, user_id)
         user_state_doc = await asyncio.to_thread(
             self._client.collection(self._user_state_collection)
             .document(user_state_id)
@@ -221,8 +317,13 @@ class FirestoreSessionService(BaseSessionService):
         app_state = (
             app_state_doc.to_dict().get("state", {}) if app_state_doc.exists else {}
         )
+        raw_user_state = user_state_doc.to_dict() if user_state_doc.exists else None
         user_state = (
-            user_state_doc.to_dict().get("state", {}) if user_state_doc.exists else {}
+            raw_user_state.get("state", {})
+            if _user_state_identity_matches(
+                raw_user_state, app_name=app_name, user_id=user_id
+            )
+            else {}
         )
 
         session_state = session_data.get("state", {})
@@ -353,10 +454,26 @@ class FirestoreSessionService(BaseSessionService):
         self, *, app_name: str, user_id: str, session_id: str
     ) -> None:
         """Delete the session document and its `events` sub-collection."""
+        _validate_doc_segment(app_name, "app_name")
+        _validate_doc_segment(user_id, "user_id")
+        _validate_doc_segment(session_id, "session_id")
+
         doc_id = f"{app_name}_{user_id}_{session_id}"
         session_ref = self._client.collection(self._sessions_collection).document(
             doc_id
         )
+        session_doc = await asyncio.to_thread(session_ref.get)
+        if getattr(session_doc, "exists", False):
+            existing_data = session_doc.to_dict()
+            if not _session_identity_matches(
+                existing_data,
+                app_name=app_name,
+                user_id=user_id,
+                session_id=session_id,
+            ):
+                raise PermissionError(
+                    "Refused to delete session owned by a different identity."
+                )
         await self._recursive_delete(session_ref)
 
     async def set_session_title(
@@ -385,10 +502,26 @@ class FirestoreSessionService(BaseSessionService):
         Raises:
             google.api_core.exceptions.NotFound: The session does not exist.
         """
+        _validate_doc_segment(app_name, "app_name")
+        _validate_doc_segment(user_id, "user_id")
+        _validate_doc_segment(session_id, "session_id")
+
         doc_id = f"{app_name}_{user_id}_{session_id}"
         session_ref = self._client.collection(self._sessions_collection).document(
             doc_id
         )
+        session_doc = await asyncio.to_thread(session_ref.get)
+        if getattr(session_doc, "exists", False):
+            existing_data = session_doc.to_dict()
+            if not _session_identity_matches(
+                existing_data,
+                app_name=app_name,
+                user_id=user_id,
+                session_id=session_id,
+            ):
+                raise PermissionError(
+                    "Refused to rename session owned by a different identity."
+                )
         key = DERIVED_SESSION_TITLE_KEY if derived else SESSION_TITLE_KEY
         await asyncio.to_thread(session_ref.update, {f"state.{key}": title})
 
@@ -406,11 +539,26 @@ class FirestoreSessionService(BaseSessionService):
         authored by the user that carry text. Function responses and uploads
         without text are skipped.
         """
+        _validate_doc_segment(app_name, "app_name")
+        _validate_doc_segment(user_id, "user_id")
+        _validate_doc_segment(session_id, "session_id")
+
         doc_id = f"{app_name}_{user_id}_{session_id}"
+        session_ref = self._client.collection(self._sessions_collection).document(
+            doc_id
+        )
+        session_doc = await asyncio.to_thread(session_ref.get)
+        if getattr(session_doc, "exists", False):
+            existing_data = session_doc.to_dict()
+            if not _session_identity_matches(
+                existing_data,
+                app_name=app_name,
+                user_id=user_id,
+                session_id=session_id,
+            ):
+                return []
         events_query = (
-            self._client.collection(self._sessions_collection)
-            .document(doc_id)
-            .collection("events")
+            session_ref.collection("events")
             .order_by("timestamp")
             .limit(max_events)
         )
@@ -491,6 +639,10 @@ class FirestoreSessionService(BaseSessionService):
                     parts=new_parts, role=event.content.role
                 )
 
+        _validate_doc_segment(session.app_name, "app_name")
+        _validate_doc_segment(session.user_id, "user_id")
+        _validate_doc_segment(session.id, "session_id")
+
         doc_id = f"{session.app_name}_{session.user_id}_{session.id}"
         session_ref = self._client.collection(self._sessions_collection).document(
             doc_id
@@ -506,6 +658,15 @@ class FirestoreSessionService(BaseSessionService):
                 raise ValueError(f"Session with id {session.id} does not exist.")
 
             session_data = session_doc.to_dict()
+            if not _session_identity_matches(
+                session_data,
+                app_name=session.app_name,
+                user_id=session.user_id,
+                session_id=session.id,
+            ):
+                raise PermissionError(
+                    "Refused to append event to session owned by a different identity."
+                )
             last_update_time = session_data.get("last_update_time")
             if (
                 last_update_time
@@ -535,11 +696,19 @@ class FirestoreSessionService(BaseSessionService):
                 transaction.set(app_state_ref, {"state": app_state_delta}, merge=True)
 
             if user_state_delta:
-                user_state_id = f"{session.app_name}_{session.user_id}"
+                user_state_id = _user_state_doc_id(session.app_name, session.user_id)
                 user_state_ref = self._client.collection(
                     self._user_state_collection
                 ).document(user_state_id)
-                transaction.set(user_state_ref, {"state": user_state_delta}, merge=True)
+                transaction.set(
+                    user_state_ref,
+                    {
+                        "app_name": session.app_name,
+                        "user_id": session.user_id,
+                        "state": user_state_delta,
+                    },
+                    merge=True,
+                )
 
             persisted_event = Event.model_validate(event.model_dump(exclude_none=True))
             if persisted_event.actions and persisted_event.actions.state_delta:

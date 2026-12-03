@@ -13,6 +13,7 @@
 # limitations under the License.
 
 import base64
+import html
 import json
 import logging
 import re
@@ -22,15 +23,18 @@ from ..utils import common_utils
 logger = logging.getLogger(__name__)
 
 
+def _esc(val) -> str:
+    return html.escape(str(val), quote=True)
+
+
 def _format_markdown(text: str) -> str:
-    """Very basic markdown-to-HTML formatter (bold and newlines)."""
-    if not isinstance(text, str):
-        return str(text)
+    """Very basic markdown-to-HTML formatter (bold and newlines) with HTML escaping."""
+    escaped = _esc(text)
     # Handle bold **text**
-    text = re.sub(r"\*\*(.*?)\*\*", r"<strong>\1</strong>", text)
+    escaped = re.sub(r"\*\*(.*?)\*\*", r"<strong>\1</strong>", escaped)
     # Handle newlines
-    text = text.replace("\n", "<br>")
-    return text
+    escaped = escaped.replace("\n", "<br>")
+    return escaped
 
 
 def generate_html_report(
@@ -219,7 +223,7 @@ def generate_html_report(
                         <span class="toggle-icon">▼</span>
                     </div>
                     <div class="card-content active">
-                        <pre>{user_prompt}</pre>
+                        <pre>{_esc(user_prompt)}</pre>
                     </div>
                 </div>
         """
@@ -238,8 +242,8 @@ def generate_html_report(
             """
             for k, v in constraints.items():
                 if v and k != "campaign_brief":
-                    friendly_key = k.replace("_", " ").title()
-                    html_content += f"<tr><td class='bold' style='width:30%;'>{friendly_key}</td><td>{v}</td></tr>"
+                    friendly_key = _esc(k.replace("_", " ").title())
+                    html_content += f"<tr><td class='bold' style='width:30%;'>{friendly_key}</td><td>{_esc(v)}</td></tr>"
             html_content += "</table></div></div>"
 
         # User Assets
@@ -284,10 +288,10 @@ def generate_html_report(
                 if img_src:
                     html_content += f"""
                     <div class="user-asset">
-                        <img src="{img_src}" alt="{filename}">
-                        <div class="text-muted mt-10 bold" style="text-align:center;">{role.upper()}</div>
-                        <div style="font-size:0.75em; color:#666; margin-top:5px; line-height:1.2;">{description}</div>
-                        <div style="font-size:0.7em; color:#999; margin-top:8px; text-align:center; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; border-top:1px solid #eee; padding-top:4px;">{filename}</div>
+                        <img src="{_esc(img_src)}" alt="{_esc(filename)}">
+                        <div class="text-muted mt-10 bold" style="text-align:center;">{_esc(role.upper())}</div>
+                        <div style="font-size:0.75em; color:#666; margin-top:5px; line-height:1.2;">{_esc(description)}</div>
+                        <div style="font-size:0.7em; color:#999; margin-top:8px; text-align:center; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; border-top:1px solid #eee; padding-top:4px;">{_esc(filename)}</div>
                     </div>
                     """
             html_content += "</div></div></div>"
@@ -342,7 +346,7 @@ def generate_html_report(
                     <table class="feedback-table">
             """
             for k, v in arms_selected.items():
-                html_content += f"<tr><td class='bold' style='width:30%;'>{k.replace('_', ' ').title()}</td><td>{v}</td></tr>"
+                html_content += f"<tr><td class='bold' style='width:30%;'>{_esc(k.replace('_', ' ').title())}</td><td>{_esc(v)}</td></tr>"
             html_content += "</table></div></div>"
 
             # 2. Creative Brief Card
@@ -383,15 +387,15 @@ def generate_html_report(
                     if c_src:
                         html_content += f"""
                         <div style="display: flex; gap: 2em; align-items: flex-start; margin-bottom:1.5em;">
-                            <img src="{c_src}" style="max-width: 300px; border-radius: 8px; border: 1px solid var(--border);">
+                            <img src="{_esc(c_src)}" style="max-width: 300px; border-radius: 8px; border: 1px solid var(--border);">
                             <div style="flex:1;">
                                 <div class="bold mb-10">Character Specs:</div>
                                 <ul style="font-size:0.9em; padding-left:20px;">
-                                    <li><span class="bold">Profile:</span> {casting_specs.get('character_profile', 'N/A')}</li>
-                                    <li><span class="bold">Wardrobe:</span> {casting_specs.get('wardrobe_description', 'N/A')}</li>
+                                    <li><span class="bold">Profile:</span> {_esc(casting_specs.get('character_profile', 'N/A'))}</li>
+                                    <li><span class="bold">Wardrobe:</span> {_esc(casting_specs.get('wardrobe_description', 'N/A'))}</li>
                                 </ul>
                                 <div class="mt-10 bold">Collage Prompt:</div>
-                                <pre style="font-size:0.85em; margin-top:5px;">{casting_specs.get('collage_prompt', 'N/A')}</pre>
+                                <pre style="font-size:0.85em; margin-top:5px;">{_esc(casting_specs.get('collage_prompt', 'N/A'))}</pre>
                             </div>
                         </div>
                         """
@@ -417,8 +421,8 @@ def generate_html_report(
                     html_content += f"""
                     <div style="border-bottom: 1px solid var(--border); margin-bottom: 15px; padding-bottom: 15px;">
                         <div class="bold" style="display:flex; justify-content:space-between;">
-                            <span>Attempt {att_num}</span>
-                            <span style="color:var(--primary);">{att_score}/100</span>
+                            <span>Attempt {_esc(att_num)}</span>
+                            <span style="color:var(--primary);">{_esc(att_score)}/100</span>
                         </div>
                         <div class="mt-10" style="font-size:0.9em;">
                     """
@@ -434,15 +438,15 @@ def generate_html_report(
                                 or scn.get("visual_description")
                                 or "N/A"
                             )
-                            html_content += f"<div class='mb-10'><span class='bold'>Scene {s_idx+1}:</span> {desc}</div>"
+                            html_content += f"<div class='mb-10'><span class='bold'>Scene {s_idx+1}:</span> {_esc(desc)}</div>"
 
                     html_content += f"""
                         </div>
                         <div class="feedback-pane">
                             <div class="bold" style="font-size:0.85em;">Refinement Feedback:</div>
-                            <div style="font-size:0.85em; color:var(--text-muted);">{eval_data.get('feedback', 'N/A')}</div>
+                            <div style="font-size:0.85em; color:var(--text-muted);">{_esc(eval_data.get('feedback', 'N/A'))}</div>
                             <div class="bold mt-10" style="font-size:0.85em; color:#eb4d4b;">Actionable Guidance:</div>
-                            <div style="font-size:0.85em; color:#eb4d4b;">{eval_data.get('actionable_feedback', 'N/A')}</div>
+                            <div style="font-size:0.85em; color:#eb4d4b;">{_esc(eval_data.get('actionable_feedback', 'N/A'))}</div>
                         </div>
                     </div>
                     """
@@ -470,9 +474,9 @@ def generate_html_report(
 
                 html_content += f"""
                 <div style="background:#f8f9fa; padding:15px; border-radius:6px; border:1px solid var(--border);">
-                    <h5 class="mb-10">{label}</h5>
+                    <h5 class="mb-10">{_esc(label)}</h5>
                     <div class="bold" style="font-size:0.8em; margin-bottom:4px;">PROMPT:</div>
-                    <pre style="font-size:0.8em; margin-bottom:15px;">{prompt_data.get('description', 'N/A')}</pre>
+                    <pre style="font-size:0.8em; margin-bottom:15px;">{_esc(prompt_data.get('description', 'N/A'))}</pre>
                 """
                 if history:
                     for h_idx, att in enumerate(history):
@@ -489,7 +493,7 @@ def generate_html_report(
                             html_content += f"""
                             <div class="mt-10">
                                 <div style="font-size:0.75em; color:var(--text-muted);">Attempt {h_idx+1}:</div>
-                                <audio controls src="{src}" style="width:100%; height:32px;"></audio>
+                                <audio controls src="{_esc(src)}" style="width:100%; height:32px;"></audio>
                             </div>
                             """
                 html_content += "</div>"
@@ -513,8 +517,8 @@ def generate_html_report(
                     html_content += f"""
                     <div class="efficacy-card" style="padding:10px; margin-bottom:8px;">
                         <div class="efficacy-header" style="margin-bottom:0;">
-                            <span class="efficacy-title" style="font-size:0.9em;">{k.replace('_', ' ').title()}</span>
-                            <span class="efficacy-score" style="font-size:0.75em;">{v}/20</span>
+                            <span class="efficacy-title" style="font-size:0.9em;">{_esc(k.replace('_', ' ').title())}</span>
+                            <span class="efficacy-score" style="font-size:0.75em;">{_esc(v)}/20</span>
                         </div>
                     </div>
                     """
@@ -538,8 +542,8 @@ def generate_html_report(
                     html_content += f"""
                     <div class="efficacy-card">
                         <div class="efficacy-header">
-                            <span class="efficacy-title">{dim.replace('_', ' ').title()}</span>
-                            <span class="efficacy-score">{score}/100</span>
+                            <span class="efficacy-title">{_esc(dim.replace('_', ' ').title())}</span>
+                            <span class="efficacy-score">{_esc(score)}/100</span>
                         </div>
                         <div style="font-size:0.8em; color:var(--text-muted);">{_format_markdown(just)}</div>
                     </div>
@@ -573,20 +577,20 @@ def generate_html_report(
                             src = f"data:image/png;base64,{base64.b64encode(fp.read_bytes()).decode()}"
 
                     if src:
-                        html_content += f'<img src="{src}" style="flex: 1; min-width: 0; display: block; width: 100%; border-right: 1px solid rgba(255,255,255,0.1);" title="Scene {s_idx+1}">'
+                        html_content += f'<img src="{_esc(src)}" style="flex: 1; min-width: 0; display: block; width: 100%; border-right: 1px solid rgba(255,255,255,0.1);" title="Scene {s_idx+1}">'
                 html_content += "</div>"
 
                 for i, scene in enumerate(storyboard.get("scenes", [])):
                     html_content += f"""
                     <div style="border: 1px solid var(--border); border-radius:6px; margin-bottom:15px; overflow:hidden;">
                         <div class="card-header" style="background:#fcfcfc; padding:8px 15px;" onclick="toggleSection(this)">
-                            <h5 style="margin:0;">Scene {i+1}: {scene.get('topic', 'N/A')}</h5>
+                            <h5 style="margin:0;">Scene {i+1}: {_esc(scene.get('topic', 'N/A'))}</h5>
                             <span class="toggle-icon">▼</span>
                         </div>
                         <div class="card-content" style="padding:15px;">
                             <div style="display:grid; grid-template-columns: 1fr 1fr; gap:20px; margin-bottom:15px;">
-                                <div><div class="bold" style="font-size:0.8em;">KEYFRAME PROMPT:</div><pre style="font-size:0.75em; margin-top:5px;">{scene.get('first_frame_prompt', {}).get('description')}</pre></div>
-                                <div><div class="bold" style="font-size:0.8em;">VIDEO PROMPT:</div><pre style="font-size:0.75em; margin-top:5px;">{scene.get('video_prompt', {}).get('description')}</pre></div>
+                                <div><div class="bold" style="font-size:0.8em;">KEYFRAME PROMPT:</div><pre style="font-size:0.75em; margin-top:5px;">{_esc(scene.get('first_frame_prompt', {}).get('description'))}</pre></div>
+                                <div><div class="bold" style="font-size:0.8em;">VIDEO PROMPT:</div><pre style="font-size:0.75em; margin-top:5px;">{_esc(scene.get('video_prompt', {}).get('description'))}</pre></div>
                             </div>
                             <div class="bold mb-10" style="font-size:0.85em;">Refinement History:</div>
                             <div class="attempt-gallery">
@@ -613,10 +617,10 @@ def generate_html_report(
                                 <span class="bold" style="font-size:0.8em;">Cycle {cyc+1}</span>
                                 <span class="badge {b_cls}">{b_txt}</span>
                             </div>
-                            <img src="{a_src}">
+                            <img src="{_esc(a_src)}">
                             <div style="font-size:0.75em; margin-top:8px;">
-                                <div class="bold" style="color:var(--primary);">Score: {v_res.get('score', 0)}/100</div>
-                                <div class="text-muted mt-10">{v_res.get('feedback', 'N/A')}</div>
+                                <div class="bold" style="color:var(--primary);">Score: {_esc(v_res.get('score', 0))}/100</div>
+                                <div class="text-muted mt-10">{_esc(v_res.get('feedback', 'N/A'))}</div>
                             </div>
                         </div>
                         """
@@ -644,8 +648,8 @@ def generate_html_report(
                         r = data.get("total_reward", 0) / p if p > 0 else 0
                         html_content += "<tr>"
                         if idx == 0:
-                            html_content += f'<td rowspan="{len(arms)}" class="bold" style="background:#f8f9fa;">{dim.replace("_"," ").title()}</td>'
-                        html_content += f"<td>{arm}</td><td style='text-align:center;'>{p}</td><td style='text-align:center;'>{r:.2f}</td></tr>"
+                            html_content += f'<td rowspan="{len(arms)}" class="bold" style="background:#f8f9fa;">{_esc(dim.replace("_"," ").title())}</td>'
+                        html_content += f"<td>{_esc(arm)}</td><td style='text-align:center;'>{_esc(p)}</td><td style='text-align:center;'>{r:.2f}</td></tr>"
                 html_content += "</tbody></table></div></div>"
 
         html_content += "</div></body></html>"

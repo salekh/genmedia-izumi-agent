@@ -15,7 +15,9 @@
 """Creative Studio implementation of StoryboardServiceInterface."""
 
 import logging
+import re
 from typing import Any, Optional, Union
+from urllib.parse import quote
 
 import httpx
 
@@ -33,6 +35,17 @@ from mediagent_kit.utils.auth import bearer, get_google_id_token
 from mediagent_kit.utils.context import get_request_context
 
 logger = logging.getLogger(__name__)
+
+_SAFE_PATH_ID_RE = re.compile(r"^[A-Za-z0-9_-]+$")
+
+
+def _validate_path_id(value: Any, field_name: str) -> str:
+    raw = str(value).strip() if value is not None else ""
+    if not raw or not _SAFE_PATH_ID_RE.fullmatch(raw):
+        raise ValidationError(
+            f"Invalid {field_name}: '{value}'. Must be a non-empty alphanumeric/hyphen/underscore identifier."
+        )
+    return quote(raw, safe="")
 
 
 class CSStoryboardService(StoryboardServiceInterface):
@@ -238,7 +251,8 @@ class CSStoryboardService(StoryboardServiceInterface):
                     storyboard.storyboard_id = storyboard_id
 
             # 2. Synchronize full payload via PUT /api/storyboards/{id}
-            update_url = f"{endpoint}{storyboard_id}"
+            safe_storyboard_id = _validate_path_id(storyboard_id, "storyboard_id")
+            update_url = f"{endpoint}{safe_storyboard_id}"
             update_headers = self._get_headers(token, update_url)
             update_payload = {
                 "workspace_id": self._safe_int(ws_id) or ws_id,
@@ -271,8 +285,9 @@ class CSStoryboardService(StoryboardServiceInterface):
     ) -> Optional[Union[Storyboard, dict[str, Any]]]:
         """Returns the storyboard by ID from Creative Studio backend, fully hydrated with AssetRefs."""
         token = self._get_user_auth_token()
+        safe_storyboard_id = _validate_path_id(storyboard_id, "storyboard_id")
         backend_url = (self._config.cs_backend_url or "http://backend:8080").rstrip("/")
-        url = f"{backend_url}/api/storyboards/{storyboard_id}"
+        url = f"{backend_url}/api/storyboards/{safe_storyboard_id}"
         headers = self._get_headers(token, url)
 
         async with httpx.AsyncClient() as client:
@@ -440,8 +455,9 @@ class CSStoryboardService(StoryboardServiceInterface):
     async def delete_storyboard(self, storyboard_id: str) -> None:
         """Deletes the storyboard from Creative Studio backend."""
         token = self._get_user_auth_token()
+        safe_storyboard_id = _validate_path_id(storyboard_id, "storyboard_id")
         backend_url = (self._config.cs_backend_url or "http://backend:8080").rstrip("/")
-        url = f"{backend_url}/api/storyboards/{storyboard_id}"
+        url = f"{backend_url}/api/storyboards/{safe_storyboard_id}"
         headers = self._get_headers(token, url)
 
         async with httpx.AsyncClient() as client:

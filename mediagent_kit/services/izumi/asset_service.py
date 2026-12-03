@@ -129,6 +129,9 @@ class IzumiAssetService(AssetServiceInterface):
         asset = await asyncio.to_thread(self._assets.get_asset_by_id, ref.id)
         if asset is None:
             return None
+        owner_id = getattr(asset, "user_id", None)
+        if ref.workspace_id and owner_id is not None and owner_id != ref.workspace_id:
+            return None
         return self._map_asset(asset, ref.workspace_id, ref.asset_type)
 
     async def search_assets(

@@ -267,12 +267,18 @@ class JobOrchestratorService:
         self._job_service.update_job_status(job_id, JobStatus.RUNNING)
         try:
             canvas = self._canvas_service.get_canvas(canvas_id)
-            if not canvas:
+            if not canvas or canvas.user_id != user_id:
                 raise ValueError(f"Canvas {canvas_id} not found")
             if not canvas.video_timeline:
                 raise ValueError(f"Canvas {canvas_id} has no video timeline")
 
-            output_filename = f"{canvas.title or 'stitched_video'}.mp4"
+            safe_title = "".join(
+                c
+                for c in (canvas.title or "")
+                if c.isalnum() or c in (" ", "_", "-")
+            ).strip()
+            safe_title = " ".join(safe_title.split()) or "stitched_video"
+            output_filename = f"{safe_title}.mp4"
             asset = self._video_stitching_service.stitch_video(
                 user_id=user_id,
                 timeline=canvas.video_timeline,
