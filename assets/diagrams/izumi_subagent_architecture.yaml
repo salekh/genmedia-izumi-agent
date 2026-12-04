@@ -1,0 +1,253 @@
+version: 1
+title: "Izumi (ads_x) Subagent & HITL Pipeline Architecture"
+show_title: true
+archetype: flowchart
+theme: google-pastel
+direction: TB
+page: wide
+
+layout:
+  ranksep: 0.30
+  nodesep: 0.36
+  pad: 0.16
+  wrap_width: 0
+
+nodes:
+  # Top entry & Root
+  - id: user
+    shape: pill
+    tone: amber
+    label: "User Brief & Assets\n(Creative Studio UI)"
+
+  - id: root
+    shape: box3d
+    tone: aqua
+    label: "ads_x_agent (Root · ResumableLlmAgent)\nHydrogen LOW · blob_interceptor · CS tools"
+
+  # Left Column — Stage 1: planning_agent_text (SequentialAgent)
+  - id: params
+    shape: box
+    tone: lavender
+    label: "parameters_agent (Neon XHIGH)\nextract_campaign_parameters"
+
+  - id: assets
+    shape: box
+    tone: aqua
+    label: "user_assets_agent (Hydrogen LOW)\ningest_assets"
+
+  - id: strategy
+    shape: box
+    tone: lavender
+    label: "strategy_agent (Neon XHIGH)\nstrategy · recipe · look_tools"
+
+  - id: gate_strategy
+    shape: diamond
+    tone: ivory
+    label: "Gate 1: Strategy\nNeon · ≤ 10"
+
+  - id: sb_router
+    shape: box
+    tone: aqua
+    label: "storyboard_router (Hydrogen LOW)\nAgentTool dispatch"
+
+  - id: sb_creative
+    shape: box
+    tone: lavender
+    label: "storyboard_creative\nNeon · AI Director"
+
+  - id: sb_templated
+    shape: box
+    tone: lavender
+    label: "storyboard_templated\nNeon · Strict Template"
+
+  # Center-gutter handoff pill (forces clean center-channel routing Stage 1 -> Stage 2)
+  - id: sb_handoff
+    shape: pill
+    tone: grey
+    label: "storyboard\npersisted"
+
+  # Right Column — Stages 2–6: Media Production & HITL Review
+  - id: gate_storyboard
+    shape: diamond
+    tone: ivory
+    label: "Gate 2: Storyboard\nNeon · ≤ 10"
+
+  - id: frames
+    shape: box
+    tone: aqua
+    label: "frames_agent (Hydrogen LOW)\nNano Banana 2.1 (2K) · Lyria 3 Pro · TTS"
+
+  - id: gate_frames
+    shape: diamond
+    tone: ivory
+    label: "Gate 3: Frames\nHydrogen · ≤ 10"
+
+  - id: videos
+    shape: box
+    tone: aqua
+    label: "videos_agent (Hydrogen LOW)\nOmni 1.2 Flash · FFmpeg Stitch · Summary"
+
+  - id: gate_final
+    shape: diamond
+    tone: ivory
+    label: "Gate 4: Final Cut\nHydrogen · ≤ 10"
+
+  # Bottom Row — Model Key, Output & Post-Delivery Revision Loop
+  - id: model_key
+    kind: record
+    tone: white
+    table:
+      header:
+        - {text: "Model Fallback & Execution Stack", bold: true}
+      cellpadding: 4
+      rows:
+        - ["Lavender · Narrative", "Gemini 4 Neon (XHIGH) → Hydrogen (XHIGH → HIGH)"]
+        - ["Aqua · Orchestration", "Gemini 4 Hydrogen (LOW → MED) → Neon (LOW)"]
+        - ["Ivory · HITL Loops", "LoopAgent ≤ 10 · LongRunningFunctionTool"]
+        - ["Gates Off Fallback", "generation_agent replaces frames + gates + videos"]
+
+  - id: delivered
+    shape: doublecircle
+    tone: sage
+    label: "Final Ad Cut\n& Canvas"
+
+  - id: revision
+    shape: box
+    tone: blush
+    label: "revision_loop → revision_agent\nHydrogen LOW · ≤ 10 (via ads_x_agent)\nscene / VO / music edit · stitch"
+
+clusters:
+  - id: planning
+    label: "Stage 1 · planning_agent_text\n(SequentialAgent)"
+    tone: blue
+    margin: 14
+    nodes: [params, assets, strategy, gate_strategy, sb_router, sb_creative, sb_templated, sb_handoff]
+
+  - id: production
+    label: "Stages 2–6 · full_pipeline_agent\n(Production & Review · sync_request_context)"
+    tone: teal
+    margin: 14
+    nodes: [gate_storyboard, frames, gate_frames, videos, gate_final]
+
+same_rank:
+  - [user, root]
+  - [params, sb_handoff, gate_storyboard]
+  - [sb_creative, sb_templated]
+  - [model_key, revision, delivered]
+
+edges:
+  # Entry
+  - from: user
+    to: root
+    label: "prompt"
+
+  # Root -> Left Cluster (Planning)
+  - from: root
+    to: params
+    channel: epistemic
+    label: "new campaign\n(sync_request_context)"
+    headport: ne
+
+  # Invisible ordering anchor: Planning LEFT, Production RIGHT
+  - from: root
+    to: gate_storyboard
+    style: invis
+
+  # Stage 1 sequential flow (Left column, top to bottom)
+  - from: params
+    to: assets
+  - from: assets
+    to: strategy
+  - from: strategy
+    to: gate_strategy
+  - from: gate_strategy
+    to: gate_strategy
+    channel: feedback
+    label: "modify\n(brief / look)"
+  - from: gate_strategy
+    to: sb_router
+    channel: epistemic
+    label: "accept"
+  - from: sb_router
+    to: sb_creative
+    channel: query
+    dir: both
+    label: "creative"
+  - from: sb_router
+    to: sb_templated
+    channel: query
+    dir: both
+    label: "template"
+
+  # Clean handoff from Stage 1 (Left) -> Stage 2 (Right) via top-right relay pill
+  - from: params
+    to: sb_handoff
+    style: invis
+  - from: sb_handoff
+    to: sb_router
+    channel: structural
+    dir: back
+    constraint: false
+    tailport: s
+    headport: e
+  - from: sb_handoff
+    to: gate_storyboard
+    channel: structural
+    constraint: false
+    tailport: e
+    headport: w
+
+  # Stages 2–6 sequential flow (Right column, top to bottom)
+  - from: gate_storyboard
+    to: gate_storyboard
+    channel: feedback
+    label: "modify / regen"
+  - from: gate_storyboard
+    to: frames
+    channel: epistemic
+    label: "accept"
+  - from: frames
+    to: gate_frames
+  - from: gate_frames
+    to: gate_frames
+    channel: feedback
+    label: "redo / rewrite"
+  - from: gate_frames
+    to: videos
+    channel: epistemic
+    label: "accept"
+  - from: videos
+    to: gate_final
+  - from: gate_final
+    to: gate_final
+    channel: feedback
+    label: "redo clip / VO /\nmusic + stitch"
+  - from: gate_final
+    to: delivered
+    channel: epistemic
+    label: "accept"
+
+  # Post-delivery surgical revision loop (local horizontal cycle beside Final Ad Cut)
+  - from: delivered
+    to: revision
+    channel: causal
+    label: "post-delivery\nedit request"
+    tailport: ne
+    headport: nw
+  - from: revision
+    to: delivered
+    channel: epistemic
+    label: "revised cut\naccepted"
+    tailport: sw
+    headport: se
+  - from: revision
+    to: revision
+    channel: feedback
+    label: "modify\n(≤ 10)"
+    tailport: e
+    headport: ne
+
+  # Anchor legend neatly under Stage 1
+  - from: sb_creative
+    to: model_key
+    style: invis

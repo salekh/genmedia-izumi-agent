@@ -32,6 +32,12 @@ how the result looks and sounds.
 
 ## 🛠️ The Orchestration Workflow
 
+<p align="center">
+  <img src="../../../assets/diagrams/izumi_subagent_architecture.png" alt="Izumi (ads_x) Subagent & HITL Pipeline Architecture" width="100%">
+</p>
+
+> Vector & declarative sources: [SVG](../../../assets/diagrams/izumi_subagent_architecture.svg) · [YAML spec](../../../assets/diagrams/izumi_subagent_architecture.yaml)
+
 1. **Parameters Initialization**: Captures user configurations, dimensions (e.g., Vertical 9:16), target demographic, and brand voice.
 2. **Product Binding**: Extracts and secures any `asset_id` user-uploaded references (e.g., specific brand logos, actual product shots) using sanitized parsing.
 3. **Template Fetching**: Pulls down the structural JSON scaffolding.

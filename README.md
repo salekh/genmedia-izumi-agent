@@ -414,6 +414,16 @@ Izumi is a multi-agent video framework that enables automated multi-shot video g
   </table>
 </div>
 
+### 🧩 Ads-X Subagent & HITL Pipeline Architecture
+
+Detailed ADK orchestration topology for [`ads_x`](demos/backend/ads_x/agent.py) (`ResumableLlmAgent`, `SequentialAgent`, `LoopAgent` HITL checkpoints, `AgentTool` storyboard routing, and Gemini 4 Neon/Hydrogen fallback tiers):
+
+<p align="center">
+  <img src="./assets/diagrams/izumi_subagent_architecture.png" alt="Izumi (ads_x) Subagent & HITL Pipeline Architecture" width="100%">
+</p>
+
+> Vector & declarative sources: [SVG](./assets/diagrams/izumi_subagent_architecture.svg) · [YAML spec](./assets/diagrams/izumi_subagent_architecture.yaml)
+
 ---
 
 ## 🛠️ Technology Stack
